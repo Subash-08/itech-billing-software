@@ -1,4 +1,5 @@
 import 'server-only';
+import {allocateDiscountPaise} from '@/lib/gst';
 import {Db, ClientSession} from 'mongodb';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {AppError} from './db';
@@ -89,6 +90,7 @@ export type InvoiceStatus = 'Draft' | 'Issued' | 'Cancelled';
 export type QuotationStatus = 'Draft' | 'Sent' | 'Accepted' | 'Rejected' | 'Converted' | 'Expired';
 
 export type SaleLineDocument = {
+  invoiceLineDiscountPaise?: number;
   lineId: string;
   clientLineKey: string;
   lineType: 'Product' | 'Service' | 'Charge' | 'ConsumedPart';
@@ -170,6 +172,9 @@ export type QuotationDocument = {
   sgstPaise: number;
   igstPaise: number;
   lineTotalPaise: number;
+  invoiceDiscountPaise?: number;
+  invoiceDiscountBps?: number;
+  discountLabel?: string;
   roundOffPaise: number;
   totalPaise: number;
   convertedToInvoiceId?: string | null;
@@ -219,6 +224,9 @@ export type InvoiceDocument = {
   sgstPaise: number;
   igstPaise: number;
   lineTotalPaise: number;
+  invoiceDiscountPaise?: number;
+  invoiceDiscountBps?: number;
+  discountLabel?: string;
   roundOffPaise: number;
   totalPaise: number;
   originalTotalPaise: number;
@@ -252,6 +260,8 @@ async function buildSaleLines(
   taxMode: SaleTaxMode,
   session?: ClientSession,
   requireStock = false,
+  invoiceDiscountBps = 0,
+  invoiceDiscountPaise = 0,
 ): Promise<SaleLineDocument[]> {
   // Resolve line references in bounded batches. The former implementation did
   // one Atlas round trip per product/service and another per allocation lot,
@@ -281,18 +291,27 @@ async function buildSaleLines(
   const productById = new Map(products.map((product: any) => [product._id, product]));
   const serviceById = new Map(services.map((service: any) => [service._id, service]));
   const lotById = new Map(lots.map((lot: any) => [lot._id, lot]));
+  if (invoiceDiscountPaise && invoiceDiscountBps) throw new AppError(400, 'Choose an amount or a percentage for the invoice discount.');
+  const calculateLine = (line: typeof rawLines[number], invoiceLineDiscountPaise = 0) =>
+    validatedCalculation(() => calculateSaleLinePaise({
+      quantity: line.quantity, unitRatePaise: line.unitRatePaise,
+      inclusive: line.priceEntryMode ? line.priceEntryMode === 'Inclusive' : inclusive,
+      taxBasisPoints: line.taxBasisPoints, discountType: line.discountType, discountValue: line.discountValue,
+      invoiceDiscountBps, invoiceLineDiscountPaise,
+    }));
+  const shares = invoiceDiscountPaise ? validatedCalculation(() =>
+    allocateDiscountPaise(rawLines.map(line => calculateLine(line).taxableBasePaise), invoiceDiscountPaise)
+  ) : [];
   const result: SaleLineDocument[] = [];
   for (let idx = 0; idx < rawLines.length; idx++) {
     const l = rawLines[idx];
     const lineId = uid('SLN');
     const lineInclusive = l.priceEntryMode ? l.priceEntryMode === 'Inclusive' : inclusive;
-    const calc = validatedCalculation(() => calculateSaleLinePaise({
-      quantity: l.quantity, unitRatePaise: l.unitRatePaise, inclusive: lineInclusive,
-      taxBasisPoints: l.taxBasisPoints, discountType: l.discountType, discountValue: l.discountValue,
-    }));
+    const invoiceLineDiscountPaise = shares[idx] || 0;
+    const calc = calculateLine(l, invoiceLineDiscountPaise);
     const tax = splitSaleTax(calc.taxPaise, taxMode);
     const base: Omit<SaleLineDocument, 'lineType' | 'productId' | 'productSnapshot' | 'stockAllocations' | 'serviceId' | 'serviceSnapshot' | 'sac'> = {
-      lineId, clientLineKey: l.clientLineKey, description: l.description, details: l.details || '', quantity: l.quantity,
+      invoiceLineDiscountPaise, lineId, clientLineKey: l.clientLineKey, description: l.description, details: l.details || '', quantity: l.quantity,
       unitRatePaise: l.unitRatePaise, discountType: l.discountType, discountValue: l.discountValue,
       taxBasisPoints: l.taxBasisPoints, taxTreatment: l.taxTreatment,
       priceEntryMode: lineInclusive ? 'Inclusive' : 'Exclusive', inclusive: lineInclusive, ...calc, ...tax,
@@ -472,7 +491,7 @@ export async function convertQuotationToDraft(
     const now = new Date();
     const invoiceId = uid('INV');
     const invoiceDoc: InvoiceDocument = {
-      _id: invoiceId, tenantId, version: 1, status: 'Draft',
+    _id: invoiceId, tenantId, version: 1, status: 'Draft',
       invoiceDate: input.invoiceDate, dueDate: undefined,
       customerId: quotation.customerId, customerSnapshot: quotation.customerSnapshot,
       billTo: quotation.billTo, shipTo: quotation.shipTo,
@@ -632,7 +651,7 @@ async function prepareInvoiceDraft(db: Db, identity: Identity, input: CreateInvo
   await resolveTemplate(db, tenantId, input.templateId, input.templateRevision, session);
   await assertSupplyTaxTreatment(db, tenantId, input, session);
   const protectedLines = costSafeInputLines(input.lines, identity, priorLines);
-  const lines = await buildSaleLines(db, tenantId, protectedLines, input.inclusive, input.taxMode, session);
+  const lines = await buildSaleLines(db, tenantId, protectedLines, input.inclusive, input.taxMode, session, false, input.invoiceDiscountBps, input.invoiceDiscountPaise);
   const totals = calculateSaleDocumentTotals(lines, input.roundOffPaise);
   const now = new Date();
   const invoiceId = uid('INV');
@@ -642,6 +661,8 @@ async function prepareInvoiceDraft(db: Db, identity: Identity, input: CreateInvo
     postalCode: customer.details?.postalCode || customer.postalCode || '',
   };
   const doc: InvoiceDocument = {
+    invoiceDiscountPaise: input.invoiceDiscountPaise ?? 0,
+    invoiceDiscountBps: input.invoiceDiscountBps ?? 0, discountLabel: input.discountLabel || '',
     _id: invoiceId, tenantId, version: 1, status: 'Draft',
     invoiceDate: input.invoiceDate, dueDate: input.dueDate,
     customerId: input.customerId,
@@ -746,7 +767,7 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
     }
     const parsed = CreateInvoiceDraftSchema.parse({...draft, idempotencyKey: input.idempotencyKey,
       lines: draft.lines.map((l: SaleLineDocument) => ({...l, hsn: l.hsn || l.productSnapshot?.hsn || '', sac: l.sac || ''}))});
-    const calculated = await buildSaleLines(db, tenantId, parsed.lines, draft.inclusive, draft.taxMode, session, true);
+    const calculated = await buildSaleLines(db, tenantId, parsed.lines, draft.inclusive, draft.taxMode, session, true, draft.invoiceDiscountBps, draft.invoiceDiscountPaise);
     const lines = calculated.map((line, index) => ({...line, lineId: draft.lines[index].lineId}));
     const totals = calculateSaleDocumentTotals(lines, draft.roundOffPaise);
     if (totals.totalPaise !== draft.totalPaise) throw new AppError(409, 'Draft totals are inconsistent. Re-save the draft before issuing.');
@@ -886,7 +907,7 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
       draft.invoiceKind === 'Service' ? 'SRV' : 'INV', session);
     const sellerSnapshot = Object.fromEntries(['name','phone','email','address','gst','bank','account','ifsc','declaration','logoFileId'].map(key => [key, seller[key] ?? '']));
     const publicIssuedLines = withoutPrivateProfitFields({lines}).lines;
-    const issuedSnapshot = {schemaVersion: 1, invoiceNumber, invoiceDate: draft.invoiceDate, dueDate: draft.dueDate,
+    const issuedSnapshot = {invoiceDiscountPaise: draft.invoiceDiscountPaise, invoiceDiscountBps: draft.invoiceDiscountBps, discountLabel: draft.discountLabel, schemaVersion: 1, invoiceNumber, invoiceDate: draft.invoiceDate, dueDate: draft.dueDate,
       seller: sellerSnapshot, customer: draft.customerSnapshot, billTo: draft.billTo, shipTo: draft.shipTo,
       invoiceKind: draft.invoiceKind, businessCategory: draft.businessCategory,
       inclusive: draft.inclusive, taxMode: draft.taxMode, placeOfSupply: draft.placeOfSupply,

@@ -5,7 +5,7 @@ import {useRef, useState} from 'react';
 import Link from 'next/link';
 import {Copy, Pencil, Printer, ArrowUp, ArrowDown, Check, FileText, Plus} from 'lucide-react';
 import {InvoiceTemplate, templateFields, extensionSeed} from '@/lib/extensions';
-import {Bill, uid, money, totals, lineTotal, dateLabel, paid, balance} from '@/lib/domain';
+import {Bill, uid, money, totals, lineTotal, invoiceDiscountSummary, dateLabel, paid, balance} from '@/lib/domain';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, Badge} from './ui';
 
@@ -39,13 +39,15 @@ export function TemplateInvoice({
   const documentNumber = (bill as any).invoiceNumber || (bill as any).quotationNumber || (bill as any).purchaseNumber || bill.id;
   const sum = totals(bill),
     cols = t.columns.filter((c) => c.show);
+  const discounts = invoiceDiscountSummary(bill);
+  const showDiscounts = !supplier && bill.kind !== 'Quotation' && f.invoiceDiscount !== false && Boolean(discounts.items || discounts.invoice);
   const itemContentUnits = bill.lines.reduce((total, line) => {
     const detailLines = (line.description || '').split(/\r?\n/).filter(Boolean).length;
     return total + 1 + detailLines + (line.serials?.length || 0) + (line.warranty > 0 ? 1 : 0);
   }, 0);
   // Keep the goods section visually stable without pushing the signature/footer
   // onto a nearly-empty second PDF page for ordinary 1-10 line invoices.
-  const fillerHeight = Math.max(14, 224 - itemContentUnits * 15);
+  const fillerHeight = Math.max(14, 224 - itemContentUnits * 15 - (showDiscounts ? 32 : 0));
   const details = 'details' in (c || {}) ? (c as {details?: Record<string, string>}).details : undefined;
   const hsn = Object.values(
     bill.lines.reduce<
@@ -183,7 +185,7 @@ export function TemplateInvoice({
                   rateExcl: money(lineInclusive ? l.rate / taxMultiplier : l.rate),
                   discount: l.discountType === 'Amount' ? money(l.discount) : l.discount + '%',
                   warranty: l.warranty ? l.warranty + ' months' : '—',
-                  amount: money(calc.base),
+                  amount: money(showDiscounts ? lineTotal({...l, discount: 0, invoiceDiscountBps: 0, invoiceLineDiscountPaise: 0}, bill.inclusive, bill.taxMode).base : calc.base),
                 };
                 return (
                   <tr key={i}>
@@ -222,6 +224,9 @@ export function TemplateInvoice({
                     </tr>
                   </>
                 ))}
+              {showDiscounts && discounts.items > 0 && <tr><td colSpan={Math.max(1, cols.length - 1)}>Item discounts (before GST)</td>{cols.length > 1 && <td>{money(-discounts.items / 100)}</td>}</tr>}
+              {showDiscounts && discounts.invoice > 0 && <tr><td colSpan={Math.max(1, cols.length - 1)}>{bill.discountLabel || 'Invoice discount (before GST)'}</td>{cols.length > 1 && <td>{money(-discounts.invoice / 100)}</td>}</tr>}
+              {!!bill.roundOff && <tr><td colSpan={cols.length}>Round off · {money(bill.roundOff)}</td></tr>}
               {f.grandTotal && (
                 <tr className="invoice-total">
                   <td colSpan={Math.max(1, cols.length - 1)}>
@@ -459,6 +464,7 @@ export default function Templates() {
   const previewOnlySample: Bill = {
     id: 'PREVIEW-INV-0001', customerId: 'PREVIEW-CUSTOMER', date: '2026-09-18', due: '2026-09-18',
     kind: 'Sale', category: 'New goods', status: 'Preview', inclusive: true, taxMode: 'Intra-state',
+    discountLabel: 'Deepavali discount', invoiceDiscountBps: 500,
     placeOfSupply: 'Tamil Nadu', notes: 'Thank you for your business.', profit: null, previewPaid: 10000,
     orderRef: 'PO-1042', deliveryNote: 'DN-1042', dispatch: 'By hand',
     customerSnapshot: {
@@ -467,12 +473,12 @@ export default function Templates() {
     },
     shipTo: {name: 'Anand Computers — Warehouse', address: '12, Five Roads, Salem', phone: '98765 43210', state: 'Tamil Nadu', postalCode: '636004'},
     lines: [
-      {productId: 'PREVIEW-LAPTOP', name: 'Dell Latitude 5420 Laptop', qty: 1, rate: 55000, discount: 0, tax: 18, taxTreatment: 'Taxable', serials: ['DL5420-SN-1001'], hsn: '84713010', warranty: 12, lineType: 'Product'},
-      {productId: 'PREVIEW-RAM', name: 'Crucial 8GB DDR4 RAM', qty: 2, rate: 4000, discount: 0, tax: 18, taxTreatment: 'Taxable', serials: [], hsn: '84733099', warranty: 36, lineType: 'Product'},
-      {productId: '', name: 'PC assembly and testing', qty: 1, rate: 1000, discount: 0, tax: 18, taxTreatment: 'Taxable', serials: [], hsn: '998713', warranty: 1, lineType: 'Charge'},
+      {productId: 'PREVIEW-LAPTOP', name: 'Dell Latitude 5420 Laptop', qty: 1, rate: 55000, discount: 2, tax: 18, taxTreatment: 'Taxable', serials: ['DL5420-SN-1001'], hsn: '84713010', warranty: 12, lineType: 'Product', invoiceDiscountBps: 500},
+      {productId: 'PREVIEW-RAM', name: 'Crucial 8GB DDR4 RAM', qty: 2, rate: 4000, discount: 0, tax: 18, taxTreatment: 'Taxable', serials: [], hsn: '84733099', warranty: 36, lineType: 'Product', invoiceDiscountBps: 500},
+      {productId: '', name: 'PC assembly and testing', qty: 1, rate: 1000, discount: 0, tax: 18, taxTreatment: 'Taxable', serials: [], hsn: '998713', warranty: 1, lineType: 'Charge', invoiceDiscountBps: 500},
     ],
   };
-  const sample = state.bills.find((b) => b.id === sampleId) || state.bills[0] || previewOnlySample;
+  const sample = state.bills.find((b) => b.id === sampleId) || previewOnlySample;
 
   async function save() {
     if (!editing?.name.trim()) {
@@ -718,7 +724,7 @@ export default function Templates() {
                     <span>{label}</span>
                     <input
                       type="checkbox"
-                      checked={Boolean(editing.fields[key])}
+                      checked={key === 'invoiceDiscount' ? editing.fields[key] !== false : Boolean(editing.fields[key])}
                       onChange={(e) =>
                         setEditing({...editing, fields: {...editing.fields, [key]: e.target.checked}})
                       }
@@ -796,7 +802,7 @@ export default function Templates() {
                 value={sampleId}
                 onChange={(e) => setSampleId(e.target.value)}
               >
-                {state.bills.length === 0 && <option value="">Preview-only sample invoice</option>}
+                <option value="">Sample invoice with discounts</option>
                 {state.bills.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.id}
@@ -804,7 +810,7 @@ export default function Templates() {
                 ))}
               </select>
             </div>
-            {state.bills.length === 0 && (
+            {sample === previewOnlySample && (
               <div className="template-preview-note">Preview only · no invoice or customer record will be saved</div>
             )}
             <TemplateInvoice bill={{...sample, shopSnapshot: state.settings}} template={editing} />

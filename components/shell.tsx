@@ -23,13 +23,15 @@ import {
   Bell,
   Search,
   ChevronDown,
-  Menu,
+  Ellipsis,
+  Download,
   X,
   LogOut,
   Building2,
   UserRound,
 } from 'lucide-react';
 import {useStore} from './store';
+import {useAppInstall} from './use-app-install';
 
 const primaryItems = [
   ['/', 'Dashboard', LayoutDashboard],
@@ -76,13 +78,32 @@ const groups = [
       ['/account', 'Company account', Users],
     ],
   },
+] as const;
+
+const mobileTabs = [
+  ['/', 'Home', LayoutDashboard],
+  ['/sales', 'Sales', ShoppingCart],
+  ['/profit', 'Closing', Wallet],
+  ['/enquiries', 'Enquiries', MessageSquareText],
+] as const;
+
+const mobileTabPaths = new Set<string>(mobileTabs.map(([href]) => href));
+const mobileGroups = [
+  {label: 'Daily work', items: primaryItems.filter(([href]) => !mobileTabPaths.has(href))},
+  ...groups.map(group => ({...group, items: group.items.filter(([href]) => !mobileTabPaths.has(href))})),
 ];
+
+function isCurrentRoute(path: string, href: string) {
+  return path === href || (href !== '/' && path.startsWith(href + '/'));
+}
 
 export default function Shell({children}: {children: ReactNode}) {
   const path = usePathname();
   const router = useRouter();
   const {state, isLive, isLoading, companySession, refreshMasterData, notify, loginAsLiveCompany} = useStore();
-  const [mobile, setMobile] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDialogElement>(null);
+  const appInstall = useAppInstall();
   const [query, setQuery] = useState('');
   const [notifications, setNotifications] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -96,6 +117,19 @@ export default function Shell({children}: {children: ReactNode}) {
     ),
   );
   const accountRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const mobileLayout = window.matchMedia('(max-width: 900px)');
+    const closeOnResize = () => {
+      if (!mobileLayout.matches) moreRef.current?.close();
+    };
+    mobileLayout.addEventListener('change', closeOnResize);
+    return () => mobileLayout.removeEventListener('change', closeOnResize);
+  }, []);
+
+  useEffect(() => {
+    moreRef.current?.close();
+  }, [path]);
 
   useEffect(() => {
     const activeGroup = groups.find((group) =>
@@ -173,16 +207,22 @@ export default function Shell({children}: {children: ReactNode}) {
       if (target instanceof HTMLInputElement && target.type === 'number' && /^-?0(?:\.0*)?$/.test(target.value)) {
         target.select();
       }
+    }} onBeforeInputCapture={event => {
+      const input = event.target;
+      if (input instanceof HTMLInputElement && input.type === 'number' && input.value === '0' && /^\d/.test((event.nativeEvent as InputEvent).data || '')) input.select();
+    }} onClickCapture={event => {
+      const input = event.target;
+      if (input instanceof HTMLInputElement && input.type === 'number' && input.value === '0') input.select();
     }} onWheelCapture={(event) => {
       const target = event.target;
       if (target instanceof HTMLInputElement && target.type === 'number' && document.activeElement === target) {
         target.blur();
       }
     }}>
-      <aside className={`sidebar ${mobile ? 'open' : ''}`}>
+      <aside className="sidebar">
         <Link href="/" className="brand">
           <div className="brand-icon">
-            <Monitor size={24} />
+            <img src="/brand/itech-logo.png" alt="" width={36} height={35} />
           </div>
           <div>
             <strong>
@@ -191,16 +231,12 @@ export default function Shell({children}: {children: ReactNode}) {
             <small>STORE MANAGER</small>
           </div>
         </Link>
-        <button className="mobile-close icon-btn" onClick={() => setMobile(false)} aria-label="Close navigation">
-          <X />
-        </button>
         <nav>
           <div className="nav-primary">
             {primaryItems.map(([url, label, Icon]) => {
               const active = url === '/' ? path === '/' : path.startsWith(url);
               return (
                 <Link
-                  onClick={() => setMobile(false)}
                   className={`nav-link ${active ? 'active' : ''}`}
                   href={url}
                   key={url}
@@ -228,16 +264,12 @@ export default function Shell({children}: {children: ReactNode}) {
                     const I = Icon as typeof Monitor;
                     return (
                       <Link
-                        onClick={() => setMobile(false)}
                         className={`nav-link ${path.startsWith(url as string) ? 'active' : ''}`}
                         href={url as string}
                         key={url as string}
                       >
                         <I size={18} />
                         <span>{label as string}</span>
-                        {url === '/services' && (
-                          <small>{state.jobs.filter((j) => j.status !== 'Delivered').length}</small>
-                        )}
                       </Link>
                     );
                   })}
@@ -257,9 +289,9 @@ export default function Shell({children}: {children: ReactNode}) {
 
       <div className="main-shell">
         <header className="topbar">
-          <button className="icon-btn mobile-toggle" onClick={() => setMobile(true)} aria-label="Open navigation">
-            <Menu />
-          </button>
+          <Link href="/" className="mobile-brand" aria-label="iTech home">
+            <img src="/brand/favicon.png" alt="" width={36} height={36} />
+          </Link>
           <div className="global-search">
             <Search size={18} />
             <input
@@ -363,6 +395,10 @@ export default function Shell({children}: {children: ReactNode}) {
                 <Link href="/account" role="menuitem" onClick={() => setAccountOpen(false)}>
                   <UserRound size={16} /> Company account
                 </Link>
+                {!appInstall.installed && <button type="button" role="menuitem" onClick={() => void appInstall.install()}>
+                  <Download size={16} /> Install app
+                </button>}
+                {appInstall.help && <p className="install-help" role="status">{appInstall.help}</p>}
                 {isLive && (
                   <Link href="/settings" role="menuitem" onClick={() => setAccountOpen(false)}>
                     <Building2 size={16} /> Company settings
@@ -428,6 +464,52 @@ export default function Shell({children}: {children: ReactNode}) {
           <span>{isLive ? 'Multi-tenant company account' : 'Demo data · Changes reset on refresh'}</span>
         </footer>
       </div>
+      <nav className="mobile-tabs" aria-label="Mobile navigation">
+        {mobileTabs.map(([href, label, Icon]) => (
+          <Link key={href} href={href} aria-current={isCurrentRoute(path, href) ? 'page' : undefined}>
+            <span><Icon size={20} aria-hidden="true" /></span>{label}
+          </Link>
+        ))}
+        <button type="button" aria-haspopup="dialog" aria-controls="mobile-more" aria-expanded={moreOpen}
+          data-current={!mobileTabs.some(([href]) => isCurrentRoute(path, href))}
+          onClick={() => {moreRef.current?.showModal(); setMoreOpen(true);}}>
+          <span><Ellipsis size={22} aria-hidden="true" /></span>More
+        </button>
+      </nav>
+      <dialog id="mobile-more" ref={moreRef} className="mobile-more" aria-labelledby="mobile-more-title"
+        onClose={() => setMoreOpen(false)} onClick={event => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}>
+        <div className="mobile-more-content">
+          <header className="mobile-more-head">
+            <img src="/brand/favicon.png" alt="" width={42} height={42} />
+            <div><h2 id="mobile-more-title">{companyName}</h2><p>{userName}</p></div>
+            <button className="icon-btn" type="button" aria-label="Close More" autoFocus onClick={() => moreRef.current?.close()}><X size={20} /></button>
+          </header>
+          <nav aria-label="More workspace pages">
+            {mobileGroups.map(group => (
+              <section key={group.label}>
+                <h3>{group.label}</h3>
+                <div className="mobile-more-links">
+                  {group.items.map(([href, label, Icon]) => (
+                    <Link key={href} href={href} aria-current={isCurrentRoute(path, href) ? 'page' : undefined}
+                      onClick={() => moreRef.current?.close()}><Icon size={18} aria-hidden="true" />{label}</Link>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </nav>
+          <footer className="mobile-more-actions">
+            {!appInstall.installed && <button type="button" className="btn secondary" onClick={() => void appInstall.install()}>
+              <Download size={16} /> Install app
+            </button>}
+            {isLive ? <button type="button" className="btn secondary" disabled={signingOut} onClick={() => void signOut()}>
+              <LogOut size={16} /> {signingOut ? 'Signing out…' : 'Sign out'}
+            </button> : <Link href="/account" className="btn secondary" onClick={() => moreRef.current?.close()}>Sign in</Link>}
+            {appInstall.help && <p className="install-help" role="status">{appInstall.help}</p>}
+          </footer>
+        </div>
+      </dialog>
     </div>
   );
 }

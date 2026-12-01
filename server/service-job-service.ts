@@ -250,6 +250,7 @@ export async function updateServiceJobStatus(
       };
 
       if (input.diagnosticNotes !== undefined) updateFields.diagnosticNotes = input.diagnosticNotes;
+      if (input.brand !== undefined) updateFields['device.brand'] = input.brand;
       if (input.accessories !== undefined) updateFields['device.accessories'] = input.accessories;
       if (input.photos !== undefined) {
         await assertJobPhotos(db, tenantId, input.photos, session);

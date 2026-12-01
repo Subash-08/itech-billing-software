@@ -50,12 +50,13 @@ function ProductFrame({
 export function ProductForm({product, onClose, page = false}: {product?: Product; onClose: () => void; page?: boolean}) {
   const {state, setState, notify, isLive, saveProductApi, fetchSuppliersPage} = useStore();
   const [supplierChoices, setSupplierChoices] = useState(state.suppliers);
+  const [customCategory, setCustomCategory] = useState(false);
   const [f, setF] = useState<Product>(
     product || {
       id: uid('PRD'),
       name: '',
       description: '',
-      category: 'Laptops',
+      category: '',
       brand: '',
       condition: 'New',
       model: '',
@@ -168,13 +169,23 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
                 />
               </Field>
             </div>
+            <div className="field">
             <Field label="Category">
-              <select value={f.category} onChange={(e) => set('category', e.target.value)}>
-                {categories.map((c) => (
-                  <option key={c}>{c}</option>
+              <select required value={customCategory ? '__new_category__' : f.category} onChange={e => {
+                setCustomCategory(e.target.value === '__new_category__');
+                set('category', e.target.value === '__new_category__' ? '' : e.target.value);
+              }}>
+                <option value="">Select a category</option>
+                {Array.from(new Set([...categories, ...state.products.map(p => p.category), product?.category || ''])).filter(Boolean).map(category => (
+                  <option key={category} value={category}>{category}</option>
                 ))}
+                <option value="__new_category__">Add new category…</option>
               </select>
             </Field>
+            {customCategory && <Field label="New category name">
+              <input required maxLength={80} value={f.category} placeholder="Enter category name" onChange={e => set('category', e.target.value)}/>
+            </Field>}
+            </div>
             <Field label="Brand">
               <input required value={f.brand} onChange={(e) => set('brand', e.target.value)} />
             </Field>
@@ -1089,7 +1100,7 @@ export default function Inventory({id}: {id?: string}) {
               <SearchBox value={q} onChange={setQ} placeholder="Search product, brand or model…" />
               <select aria-label="Product category" value={category} onChange={(e) => setCategory(e.target.value)}>
                 <option>All</option>
-                {categories.map((c) => (
+                {Array.from(new Set([...categories,...state.products.map(p => p.category)])).map((c) => (
                   <option key={c}>{c}</option>
                 ))}
               </select>

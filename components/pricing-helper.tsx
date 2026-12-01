@@ -45,7 +45,7 @@ function Calculator({line, inclusive, onApply, onCostConfirm, initialCost, purch
   const enteredCostPaise = knownCost == null ? parse(cost) : parse(String(knownCost));
   let costPaise = enteredCostPaise;
   if (knownCost == null && enteredCostPaise !== null && costMode === 'Inclusive') {
-    const normalized = calculateGst({...line, qty: 1, rate: enteredCostPaise / 100, discount: 0, priceEntryMode: 'Inclusive'}, true);
+    const normalized = calculateGst({...line, qty: 1, rate: enteredCostPaise / 100, discount: 0, invoiceDiscountBps: 0, invoiceLineDiscountPaise: 0, priceEntryMode: 'Inclusive'}, true);
     costPaise = Math.round(normalized.base * 100);
   }
   const profitPaise = parse(profit);
@@ -54,7 +54,10 @@ function Calculator({line, inclusive, onApply, onCostConfirm, initialCost, purch
   let estimate: ReturnType<typeof pricingEstimate> | undefined;
   try {
     if (costPaise !== null && profitPaise !== null) {
-      const targetAfterDiscount = suggestExclusiveRate(costPaise, profitPaise);
+      const retained = 1 - (line.invoiceDiscountBps || 0)/10000;
+      if (retained <= 0) throw new Error('No selling value after discount.');
+      const allocatedDiscountPerUnit = (line.invoiceLineDiscountPaise || 0) / (100 * Math.max(1, line.qty));
+      const targetAfterDiscount = (suggestExclusiveRate(costPaise, profitPaise) + allocatedDiscountPerUnit) / retained;
       if (line.discountType === 'Amount') {
         suggestedExclusiveRate = targetAfterDiscount + Math.max(0, line.discount) / Math.max(1, line.qty);
       } else {
@@ -65,7 +68,7 @@ function Calculator({line, inclusive, onApply, onCostConfirm, initialCost, purch
       suggestedExclusiveRate = Math.round(suggestedExclusiveRate * 100) / 100;
       suggested = calculateGst({
         ...line, qty: 1, rate: suggestedExclusiveRate,
-        priceEntryMode: 'Exclusive', discount: 0,
+        priceEntryMode: 'Exclusive', invoiceDiscountBps: 0, invoiceLineDiscountPaise: 0, discount: 0,
       }, false);
     }
     if (!purchase && costPaise !== null) estimate = pricingEstimate(line, inclusive, costPaise);
@@ -112,7 +115,8 @@ function Calculator({line, inclusive, onApply, onCostConfirm, initialCost, purch
       onCostConfirm(costPaise); setMessage('Cost confirmed. Save the invoice draft to keep it.');
     }}>Save cost only</Btn>}
     <p className="muted">{purchase ? 'Suggestion only; the supplier price is not changed.' :
-      'Profit is calculated before GST. The suggested rate includes the current invoice discount.'}</p>
+      'Profit is calculated before GST. The suggested rate includes the current invoice discount.'}
+      {!!line.invoiceLineDiscountPaise && ' Changing this rate can redistribute the fixed discount across items. Check the updated profit estimate after applying it.'}</p>
     {message && <p role="status">{message}</p>}
     </details>
   </div>;

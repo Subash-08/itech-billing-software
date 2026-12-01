@@ -99,9 +99,9 @@ export function JobForm({
 
   const [customerId, setCustomerId] = useState(existing?.customerId || '');
   const [deviceType, setDeviceType] = useState(existing?.device?.type || 'Laptop');
-  const [brand, setBrand] = useState(existing?.device?.brand || '');
+  const [brand, setBrand] = useState(existing?.device?.brand || existing?.brand || '');
   const [model, setModel] = useState(
-    existing?.device?.model || (typeof existing?.device === 'string' ? existing.device : '')
+    existing?.device?.model || existing?.model || (typeof existing?.device === 'string' ? existing.device : '')
   );
   const [serial, setSerial] = useState(existing?.device?.serialNumber || existing?.serial || '');
   const [problem, setProblem] = useState(existing?.reportedProblem || existing?.problem || '');
@@ -151,6 +151,7 @@ export function JobForm({
           x.id === (existing._id || existing.id)
             ? {
                 ...x,
+                brand: brand.trim(), model, device: `${brand} ${model}`.trim(),
                 status,
                 problem,
                 reportedProblem: problem,
@@ -168,7 +169,7 @@ export function JobForm({
           id: newJobId,
           customerId,
           date: TODAY,
-          device: `${brand} ${model}`.trim(),
+          brand: brand.trim(), model: model.trim(), device: `${brand} ${model}`.trim(),
           serial: serial.trim(),
           problem: problem.trim(),
           reportedProblem: problem.trim(),
@@ -203,6 +204,7 @@ export function JobForm({
             diagnosticNotes: notes,
             notes,
             accessories,
+            ...(brand.trim() ? {brand: brand.trim()} : {}),
             expectedVersion: existing.version ?? 1,
             photos: photoIds,
           }),
@@ -290,9 +292,9 @@ export function JobForm({
               </select>
             </Field>
 
-            <Field label="Brand *">
+            <Field label={existing ? 'Brand' : 'Brand *'}>
               <input
-                required
+                required={!existing} maxLength={50}
                 value={brand}
                 onChange={e => setBrand(e.target.value)}
                 placeholder="e.g. Dell, HP, Lenovo"

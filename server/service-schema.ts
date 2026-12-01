@@ -45,6 +45,7 @@ export const CreateServiceJobSchema = z.object({
 export type CreateServiceJobInput = z.infer<typeof CreateServiceJobSchema>;
 
 export const UpdateServiceJobStatusSchema = z.object({
+  brand: z.string().trim().min(1).max(50).optional(),
   status: ServiceJobStatusSchema,
   notes: z.string().max(1000).optional(),
   diagnosticNotes: z.string().max(1000).optional(),

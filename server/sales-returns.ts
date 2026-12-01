@@ -144,7 +144,22 @@ export async function createCustomerReturn(
       let profitAdjustmentPaise = Number.isSafeInteger(line.costOfGoodsPaise)
         ? -(prorated.taxableBasePaise - returnedCostPaise)
         : null;
-      const refundPaise = prorated.totalPaise;
+      let refundPaise = prorated.totalPaise;
+      if (invoice.roundOffPaise && invoice.invoiceDiscountBps !== undefined && invoice.lineTotalPaise > 0) {
+        // Distribute the final billed amount across lines, then across partial returns.
+        // Cumulative integer division gives the final unit every remaining paise.
+        const lineIndex = invoice.lines.indexOf(line);
+        const before = invoice.lines.slice(0, lineIndex).reduce((sum: number, item: {totalPaise: number}) => sum + item.totalPaise, 0);
+        const scaled = (amount: number) =>
+          BigInt(amount) * BigInt(invoice.totalPaise) / BigInt(invoice.lineTotalPaise);
+        refundPaise = prorateSaleReturnPaise({
+          originalLineTotalPaise: Number(scaled(before + line.totalPaise) - scaled(before)),
+          originalQuantity: line.quantity,
+          alreadyReturnedQuantity,
+          alreadyCreditedPaise: priorReturns.reduce((sum, entry) => sum + entry.refundPaise, 0),
+          returnQuantity: input.quantity,
+        });
+      }
       const now = new Date();
       const year = input.date.slice(0, 4);
       const returnId = uid('CRN');

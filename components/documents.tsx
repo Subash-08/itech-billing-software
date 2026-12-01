@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
+import {allocateDiscountPaise} from '@/lib/gst';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Plus,
@@ -145,7 +146,11 @@ export function DocumentComposer({
   const [customerId, setCustomerId] = useState(
     existing?.supplierId || source?.customerId || job?.customerId || enquiry?.customerId || params.get('customer') || ''
   );
-  const [lines, setLines] = useState<Line[]>(() => {
+  const [invoiceDiscountMode, setInvoiceDiscountMode] = useState<'Percentage' | 'Amount'>('Percentage');
+  const [invoiceDiscount, setInvoiceDiscount] = useState(0);
+  const [discountLabel, setDiscountLabel] = useState('');
+  const [roundOff, setRoundOff] = useState(0);
+  const [originalLines, setLines] = useState<Line[]>(() => {
     if (existing) {
       return existing.lines.map((line: any) => ({
         ...line,
@@ -181,6 +186,7 @@ export function DocumentComposer({
     return [];
   });
 
+
   const [date, setDate] = useState(TODAY);
   const [due, setDue] = useState(
     existing?.due || nextDate(TODAY, purchase ? 30 : quotation ? 7 : 0)
@@ -192,6 +198,19 @@ export function DocumentComposer({
     existing?.placeOfSupply || source?.placeOfSupply || state.settings.state || ''
   );
   const [inclusive, setInclusive] = useState(existing?.inclusive ?? source?.inclusive ?? true);
+  const invoiceDiscountBps = !purchase && !quotation && invoiceDiscountMode === 'Percentage' ? Math.round(invoiceDiscount * 100) : 0;
+  const invoiceDiscountPaise = !purchase && !quotation && invoiceDiscountMode === 'Amount' ? Math.round(invoiceDiscount * 100) : 0;
+  let discountShares: number[] = [];
+  let invoiceDiscountError = '';
+  if (invoiceDiscountPaise) {
+    try {
+      const bases = originalLines.map(line => Math.max(0, Math.round(lineTotal(line, inclusive, taxMode).base * 100)));
+      discountShares = allocateDiscountPaise(bases, invoiceDiscountPaise);
+    } catch {
+      invoiceDiscountError = 'Invoice discount cannot exceed the amount before GST after item discounts.';
+    }
+  }
+  const lines = originalLines.map((line, index) => ({...line, invoiceDiscountBps, invoiceLineDiscountPaise: discountShares[index] || 0}));
   const [notes, setNotes] = useState(existing?.notes || source?.notes || (pcBuildMode ? 'Pre-built PC configuration quotation.' : ''));
   const [category, setCategory] = useState<Bill['category']>(initialService ? 'Service' : source?.category || 'New goods');
   const service = !purchase && category === 'Service';
@@ -364,6 +383,7 @@ export function DocumentComposer({
   }, [purchase, placeOfSupply, state.settings.state, state.settings.stateCode]);
 
   const bill: Bill = {
+    invoiceDiscountBps, invoiceDiscountPaise, discountLabel, roundOff,
     id,
     customerId,
     date,
@@ -550,6 +570,10 @@ export function DocumentComposer({
         } else if (editId) {
           const data = await fetchInvoiceDetailApi(editId);
           const inv = data.invoice || data;
+          setInvoiceDiscountMode(inv.invoiceDiscountPaise ? 'Amount' : 'Percentage');
+          setInvoiceDiscount((inv.invoiceDiscountPaise || inv.invoiceDiscountBps || 0)/100);
+          setDiscountLabel(inv.discountLabel || '');
+          setRoundOff((inv.roundOffPaise || 0)/100);
           setLoadedVersion(inv.version);
           setLoadedBillStatus(inv.status);
           if (inv.customerId) setCustomerId(inv.customerId);
@@ -966,6 +990,7 @@ export function DocumentComposer({
   }
 
   async function handleSalesAction(action: 'save_draft' | 'issue') {
+    if (invoiceDiscountError) { notify(invoiceDiscountError); return; }
     if (busy) return;
     const wrongLine = lines.findIndex(l => category !== 'Service'
       ? l.lineType === 'Service' || l.lineType === 'ConsumedPart'
@@ -1146,6 +1171,7 @@ export function DocumentComposer({
 
       // Sales Invoice Draft
       const invoicePayload = {
+        invoiceDiscountBps, invoiceDiscountPaise, discountLabel, roundOffPaise: Math.round(roundOff * 100),
         idempotencyKey: `inv-save-${uid('IDEM')}`,
         customerId,
         invoiceKind: (category === 'Service' ? 'Service' : 'Sale') as 'Sale' | 'Service',
@@ -1202,6 +1228,7 @@ export function DocumentComposer({
   }
 
   function saveSales(receive = false) {
+    if (invoiceDiscountError) { notify(invoiceDiscountError); return; }
     if (!validateBasic()) return;
     if (payRows.some((p) => !Number.isFinite(+p.amount) || +p.amount <= 0)) {
       notify('Enter a positive payment amount or remove the unused payment row.');
@@ -2016,6 +2043,27 @@ export function DocumentComposer({
           {!purchase && <div className="notice spaced"><strong>Pricing and margin:</strong> Add your margin to the GST-exclusive stock cost, then use that exclusive selling rate. GST applies to the complete taxable selling value, including the margin. If you instead enter a final customer price in “Rate incl. GST”, the app separates its taxable value and GST automatically.</div>}
         </Card>
 
+        {!quotation && !purchase && (
+          <><Card title="Invoice adjustments"><div className="form-body form-grid">
+            <Field label="Invoice discount type">
+              <select value={invoiceDiscountMode} onChange={e => {
+                setInvoiceDiscountMode(e.target.value === 'Amount' ? 'Amount' : 'Percentage');
+                setInvoiceDiscount(0);
+              }}>
+                <option value="Percentage">Percentage (%)</option>
+                <option value="Amount">Amount (₹)</option>
+              </select>
+            </Field>
+            <Field label={invoiceDiscountMode === 'Amount' ? 'Invoice discount before GST (₹)' : 'Invoice discount (%)'}>
+              <input type="number" min="0" max={invoiceDiscountMode === 'Percentage' ? 100 : undefined} step="0.01" value={invoiceDiscount || ''} placeholder="0" onChange={e => {
+                const value = Math.max(0, Number(e.target.value));
+                setInvoiceDiscount(invoiceDiscountMode === 'Percentage' ? Math.min(100, value) : value);
+              }}/>
+              {invoiceDiscountError && <small role="alert">{invoiceDiscountError}</small>}
+            </Field>
+            <Field label="Discount name"><input maxLength={80} placeholder="e.g. Diwali discount" value={discountLabel} onChange={e => setDiscountLabel(e.target.value)}/></Field>
+            <Field label="Round-off adjustment (₹)"><input type="number" min="-0.99" max="0.99" step="0.01" defaultValue={roundOff || ''} key={loadedVersion} placeholder="0.00" onChange={e => setRoundOff(Number(e.target.value))}/></Field>
+          </div></Card></> )}
         {!quotation && !purchase && (
           <Card
             title="Payment received"

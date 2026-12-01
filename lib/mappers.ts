@@ -356,6 +356,8 @@ export function mapInvoiceFromApi(doc: any) {
   const snap = doc.status === 'Issued' && doc.issuedSnapshot ? doc.issuedSnapshot : doc;
   return {
     id: doc._id || doc.id,
+    invoiceDiscountPaise: snap.invoiceDiscountPaise || 0,
+    discountLabel: snap.discountLabel || '', invoiceDiscountBps: snap.invoiceDiscountBps || 0,
     invoiceNumber: snap.invoiceNumber || doc.invoiceNumber || '',
     customerId: doc.customerId || '',
     date: snap.invoiceDate || doc.invoiceDate || '',
@@ -365,6 +367,8 @@ export function mapInvoiceFromApi(doc: any) {
     category: ((snap.businessCategory || doc.businessCategory) === 'NewGoods' ? 'New goods' : (snap.businessCategory || doc.businessCategory) === 'UsedGoods' ? 'Used goods' : 'Service') as any,
     status: doc.status || 'Draft',
     lines: (snap.lines || doc.lines || []).map((l: any) => ({
+      invoiceLineDiscountPaise: l.invoiceLineDiscountPaise || 0,
+      invoiceDiscountBps: snap.invoiceDiscountBps || 0,
       invoiceLineId: l.lineId || l._id || l.id,
       productId: l.productId || '',
       name: l.productSnapshot?.name || l.serviceSnapshot?.name || l.description || '',
@@ -482,6 +486,7 @@ export function mapEnquiryFromApi(doc: any): Enquiry {
     id: doc._id || doc.id,
     customerId: doc.customerId || '',
     date: doc.date || (doc.createdAt ? new Date(doc.createdAt).toISOString().slice(0, 10) : TODAY),
+    source: doc.source || '',
     category: doc.category || 'New laptop',
     requirement: doc.requirement || '',
     budget: typeof doc.budgetPaise === 'number' ? doc.budgetPaise / 100 : (doc.budget || 0),

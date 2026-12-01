@@ -9,6 +9,8 @@ export type SaleLineCalculationInput = {
   inclusive: boolean;
   taxBasisPoints: number;
   discountType: SaleDiscountType;
+  invoiceDiscountBps?: number;
+  invoiceLineDiscountPaise?: number;
   discountValue: number;
 };
 
@@ -77,6 +79,9 @@ export function calculateSaleLinePaise(input: SaleLineCalculationInput): SaleLin
 
   if (discountPaise < 0 || discountPaise > grossPaise) throw new Error('Discount cannot exceed the line value.');
 
+  const extra = input.invoiceDiscountBps ?? 0;
+  if (!Number.isInteger(extra) || extra < 0 || extra > 10000) throw new Error('Invalid invoice discount.');
+  discountPaise += bigRound(BigInt(grossPaise - discountPaise) * BigInt(extra), 10000n);
   const discountedPaise = grossPaise - discountPaise;
 
   let taxableBasePaise: number;
@@ -103,12 +108,20 @@ export function calculateSaleLinePaise(input: SaleLineCalculationInput): SaleLin
     }
   }
 
+  const fixed = input.invoiceLineDiscountPaise ?? 0;
+  assertInteger('Line share of invoice discount', fixed);
+  if (fixed < 0 || fixed > taxableBasePaise) throw new Error('Invoice discount exceeds the taxable line amount.');
+  if (fixed) {
+    taxableBasePaise -= fixed;
+    taxPaise = bigRound(BigInt(taxableBasePaise) * BigInt(input.taxBasisPoints), 10000n);
+  }
+
   return {
     grossPaise,
     discountPaise,
     taxableBasePaise,
     taxPaise,
-    totalPaise: input.inclusive ? discountedPaise : sumSalePaise([taxableBasePaise, taxPaise]),
+    totalPaise: input.inclusive && !fixed ? discountedPaise : sumSalePaise([taxableBasePaise, taxPaise]),
   };
 }
 
@@ -141,6 +154,7 @@ export function calculateSaleDocumentTotals(lines: Array<SaleLineCalculation & R
     lineTotalPaise: sumSalePaise([sum.lineTotalPaise, line.totalPaise]),
   }), {grossPaise: 0, discountPaise: 0, taxableBasePaise: 0, taxPaise: 0, cgstPaise: 0, sgstPaise: 0, igstPaise: 0, lineTotalPaise: 0});
   const totalPaise = sumSalePaise([totals.lineTotalPaise, roundOffPaise]);
+  if (!totals.lineTotalPaise && roundOffPaise) throw new Error('A zero-value bill cannot have a rounding adjustment.');
   if (totalPaise < 0) throw new Error('Document total cannot be negative.');
   return {...totals, roundOffPaise, totalPaise};
 }

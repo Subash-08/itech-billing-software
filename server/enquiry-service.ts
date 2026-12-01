@@ -25,6 +25,7 @@ export interface EnquiryDocument {
     phone?: string;
     email?: string;
   };
+  source?: string;
   category: string;
   requirement: string;
   budgetPaise: number;
@@ -69,6 +70,7 @@ export async function createEnquiry(
       phone: customer.phone,
       email: customer.email,
     },
+    source: input.source,
     category: input.category,
     requirement: input.requirement,
     budgetPaise: input.budgetPaise || 0,
@@ -123,6 +125,7 @@ export async function updateEnquiry(
     updatedBy: identity.userId,
   };
 
+  if (input.source !== undefined) setFields.source = input.source;
   if (input.category !== undefined) setFields.category = input.category;
   if (input.requirement !== undefined) setFields.requirement = input.requirement;
   if (input.budgetPaise !== undefined) setFields.budgetPaise = input.budgetPaise;
@@ -199,7 +202,7 @@ export async function listEnquiries(
       {enquiryNumber: regex},
       {'customerSnapshot.name': regex},
       {'customerSnapshot.phone': regex},
-      {notes: regex},
+      {notes: regex}, {source: regex},
     ];
   }
 

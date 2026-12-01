@@ -21,7 +21,8 @@ export type EnquiryStatus = z.infer<typeof EnquiryStatusSchema>;
 
 export const CreateEnquirySchema = z.object({
   customerId: z.string().min(1, 'Customer is required'),
-  category: EnquiryCategorySchema.default('New laptop'),
+  source: z.string().trim().max(80).default(''),
+  category: z.string().trim().min(1).max(80).default('New laptop'),
   requirement: z.string().trim().min(1, 'Requirement is required').max(1000),
   budgetPaise: z.number().int().nonnegative().optional().default(0),
   budget: z.number().nonnegative().optional(),
@@ -41,7 +42,8 @@ export type CreateEnquiryInput = z.infer<typeof CreateEnquirySchema>;
 
 export const UpdateEnquirySchema = z.object({
   customerId: z.string().min(1).optional(),
-  category: EnquiryCategorySchema.optional(),
+  source: z.string().trim().max(80).optional(),
+  category: z.string().trim().min(1).max(80).optional(),
   requirement: z.string().trim().min(1).max(1000).optional(),
   budgetPaise: z.number().int().nonnegative().optional(),
   budget: z.number().nonnegative().optional(),

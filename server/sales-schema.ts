@@ -115,6 +115,9 @@ const InvoiceDraftBase = z.object({
   sourceQuotationId: Id.nullish(), serviceJobId: Id.nullish(), enquiryId: Id.nullish(), reservationId: Id.nullish(),
   orderReference: z.string().trim().max(100).default(''), deliveryNote: z.string().trim().max(100).default(''),
   dispatchThrough: z.string().trim().max(100).default(''), notes: z.string().trim().max(4000).default(''),
+  invoiceDiscountPaise: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  invoiceDiscountBps: z.number().int().min(0).max(10000).optional(),
+  discountLabel: z.string().trim().max(80).optional(),
   roundOffPaise: z.number().int().min(-99).max(99).default(0),
   lines: z.array(SaleLineInputSchema).min(1).max(200),
 });

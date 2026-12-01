@@ -117,7 +117,7 @@ export const SERIALIZED_CATEGORIES: string[] = ['Laptops', 'Monitors', 'Prebuilt
 export const ProductInputSchema = z.object({
   name: z.string().trim().min(1, 'Product name is required').max(150),
   description: z.string().trim().max(1000).default(''),
-  category: ProductCategoryEnum,
+  category: z.string().trim().min(1).max(80),
   brand: z.string().trim().min(1, 'Brand is required').max(80),
   condition: z.enum(['New', 'Used']).default('New'),
   model: z.string().trim().max(120).default(''),
@@ -159,7 +159,7 @@ export const ServiceCatalogInputSchema = z.object({
 export type ServiceCatalogInput = z.infer<typeof ServiceCatalogInputSchema>;
 
 export const TEMPLATE_FIELD_KEYS = [
-  'referenceLayout', 'referenceBoxes', 'taxWords', 'shopState', 'customerState',
+  'invoiceDiscount', 'referenceLayout', 'referenceBoxes', 'taxWords', 'shopState', 'customerState',
   'logo', 'shopName', 'shopAddress', 'shopGst', 'shopPhone', 'shopEmail',
   'customerName', 'customerAddress', 'customerPhone', 'customerGst', 'shipping',
   'number', 'date', 'due', 'reference', 'order', 'delivery', 'dispatch', 'destination',

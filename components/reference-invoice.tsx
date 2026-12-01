@@ -1,5 +1,5 @@
 import type {CSSProperties, ReactNode} from 'react';
-import {Bill, State, lineTotal, totals} from '@/lib/domain';
+import {Bill, State, lineTotal, totals, invoiceDiscountSummary} from '@/lib/domain';
 import {InvoiceTemplate} from '@/lib/extensions';
 import {amountWords} from '@/lib/amount-words';
 
@@ -11,6 +11,8 @@ export default function ReferenceInvoice({bill, template: t, shop, customer, sup
 }) {
   const f = t.fields;
   const sum = totals(bill);
+  const discounts = invoiceDiscountSummary(bill);
+  const showDiscounts = !supplier && bill.kind !== 'Quotation' && f.invoiceDiscount !== false && Boolean(discounts.items || discounts.invoice);
   const cols = t.columns.filter(c => c.show);
   const buyer = bill.billTo || customer;
   const number = (bill as any).invoiceNumber || (bill as any).quotationNumber || bill.id;
@@ -71,11 +73,14 @@ export default function ReferenceInvoice({bill, template: t, shop, customer, sup
           const inclusive = l.priceEntryMode ? l.priceEntryMode === 'Inclusive' : bill.inclusive;
           const factor = l.taxTreatment === 'NonGST' || l.taxTreatment === 'Exempt' ? 1 : 1+l.tax/100;
           const unit = (l as any).unit || 'Nos';
-          return <tr key={i} className="ref-item">{cells({index:i+1,description:<><b>{l.name}</b>{f.model && (l as any).model && <small>{(l as any).model}</small>}{l.description && <small className="ref-description">{l.description}</small>}{f.serials && l.serials?.map(sn => <i className="ref-serial" key={sn}>SN: {sn}</i>)}{f.warranty && l.warranty > 0 && <small>Warranty: {l.warranty} months</small>}</>,hsn:l.hsn,qty:<b>{l.qty} {unit}</b>,per:unit,rateExcl:num(inclusive ? l.rate/factor : l.rate),rateIncl:num(inclusive ? l.rate : l.rate*factor),amount:<b>{num(x.base)}</b>,tax:l.taxTreatment === 'NonGST' ? 'Non-GST' : l.taxTreatment === 'Exempt' ? 'Exempt' : `${l.tax}%`,discount:l.discountType === 'Amount' ? num(l.discount) : `${l.discount}%`,warranty:l.warranty ? `${l.warranty} months` : ''})}</tr>;
+          return <tr key={i} className="ref-item">{cells({index:i+1,description:<><b>{l.name}</b>{f.model && (l as any).model && <small>{(l as any).model}</small>}{l.description && <small className="ref-description">{l.description}</small>}{f.serials && l.serials?.map(sn => <i className="ref-serial" key={sn}>SN: {sn}</i>)}{f.warranty && l.warranty > 0 && <small>Warranty: {l.warranty} months</small>}</>,hsn:l.hsn,qty:<b>{l.qty} {unit}</b>,per:unit,rateExcl:num(inclusive ? l.rate/factor : l.rate),rateIncl:num(inclusive ? l.rate : l.rate*factor),amount:<b>{num(showDiscounts ? lineTotal({...l, discount: 0, invoiceDiscountBps: 0, invoiceLineDiscountPaise: 0}, bill.inclusive, bill.taxMode).base : x.base)}</b>,tax:l.taxTreatment === 'NonGST' ? 'Non-GST' : l.taxTreatment === 'Exempt' ? 'Exempt' : `${l.tax}%`,discount:l.discountType === 'Amount' ? num(l.discount) : `${l.discount}%`,warranty:l.warranty ? `${l.warranty} months` : ''})}</tr>;
         })}
         {f.subtotal && <tr className="ref-tax">{cells({description:<i>Taxable value</i>,amount:num(sum.base)})}</tr>}
         {f.taxes && rates.flatMap(g => (inter ? [['IGST',g.igst,g.rate] as const] : [['CGST',g.cgst,g.rate/2] as const,['SGST',g.sgst,g.rate/2] as const]).filter(([,amount]) => amount !== 0).map(([name,amount,rate]) => <tr key={`${name}-${g.rate}`} className="ref-tax">{cells({description:<b><i>OUTPUT {name} {rate}%</i></b>,rateExcl:rate,per:'%',amount:<b>{num(amount)}</b>})}</tr>))}
         <tr className="ref-filler" aria-hidden="true">{cells({})}</tr>
+        {showDiscounts && discounts.items > 0 && <tr>{cells({description:'Item discounts (before GST)',amount:num(-discounts.items / 100)})}</tr>}
+        {showDiscounts && discounts.invoice > 0 && <tr>{cells({description:bill.discountLabel || 'Invoice discount (before GST)',amount:num(-discounts.invoice / 100)})}</tr>}
+        {!!bill.roundOff && <tr>{cells({description:'Round off',amount:num(bill.roundOff)})}</tr>}
         {f.grandTotal && <tr className="ref-total">{cells({description:'Total',qty:<b>{totalQuantityLabel}</b>,amount:<b>₹ {num(sum.total)}</b>})}</tr>}
       </tbody></table>
       {f.amountWords && <div className="ref-words"><i>E. & O.E.</i><span>Amount Chargeable (in words)</span><b>INR {amountWords(sum.total)}</b></div>}

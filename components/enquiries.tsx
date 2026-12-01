@@ -74,6 +74,7 @@ export default function Enquiries() {
         const isEdit = liveData?.records.some((rec) => rec.id === form.id);
         const payload = {
           customerId: form.customerId,
+          source: form.source || '',
           category: form.category,
           requirement: form.requirement,
           budgetPaise: Math.round((form.budget || 0) * 100),
@@ -199,7 +200,7 @@ export default function Enquiries() {
                   </td>
                   <td className="wrap-cell">
                     {e.requirement}
-                    <small>{e.category}</small>
+                    <small>{[e.category, e.source].filter(Boolean).join(' · ')}</small>
                   </td>
                   <td>{money(e.budget)}</td>
                   <td>
@@ -300,6 +301,7 @@ export default function Enquiries() {
                   </button>
                 </div>
               </Field>
+              <Field label="How did they find us?"><input list="enquiry-sources" maxLength={80} value={form.source || ''} placeholder="Choose or type a source" onChange={e => setForm({...form, source:e.target.value})}/><datalist id="enquiry-sources">{['Walk-in','Phone call','WhatsApp','Referral','Facebook','Instagram','Google Maps','Website','Returning customer','Other'].map(s => <option key={s} value={s}/>)}</datalist></Field>
               <Field label="Category">
                 <input
                   required
