@@ -1,10 +1,12 @@
 'use client';
 
+import {businessDate} from '@/lib/business-date';
+import {effectiveWarrantyStatus} from '@/lib/warranty-coverage';
 import WarrantyAdd from './warranty-add';
 import {useState, useEffect, useCallback} from 'react';
 import Link from 'next/link';
 import {ArrowUpRight} from 'lucide-react';
-import {Warranty, TODAY, dateLabel, uid} from '@/lib/domain';
+import {Warranty, dateLabel, uid} from '@/lib/domain';
 import {uploadFile} from '@/lib/upload';
 import {useStore} from './store';
 import {PageHead, Card, SearchBox, Btn, Modal, Field, Badge, Empty} from './ui';
@@ -244,8 +246,8 @@ export default function WarrantyPage() {
                   state.customers.find((c) => c.id === w.customerId)?.name ||
                   'Customer';
                 const invId = w.invoiceNumber || w.invoiceId;
-                const isExpired = w.endDate ? w.endDate < TODAY : w.end < TODAY;
-                const displayStatus = isExpired ? 'Expired' : w.status;
+                const displayStatus = effectiveWarrantyStatus(w, businessDate());
+                const isExpired = displayStatus === 'Expired';
 
                 return (
                   <tr key={id}>

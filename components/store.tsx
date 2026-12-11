@@ -1,7 +1,10 @@
 'use client';
-import {createContext, useContext, useState, useEffect, useCallback, ReactNode} from 'react';
+import {createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode} from 'react';
+import {businessDate} from '@/lib/business-date';
+import {useBusinessDate} from './use-business-date';
+import {LoadingSkeleton} from './loading-skeleton';
 import {seed} from '@/lib/seed';
-import {State, Customer, Supplier, Product, Bill, Reservation, Enquiry, TODAY} from '@/lib/domain';
+import {State, Customer, Supplier, Product, Bill, Reservation, Enquiry} from '@/lib/domain';
 import {InvoiceTemplate, ServiceItem} from '@/lib/extensions';
 import {uploadFile} from '@/lib/upload';
 import {
@@ -28,6 +31,7 @@ export type OpeningStatus = {
 };
 
 export type CompanySession = {
+  tenantId?: string;
   user?: {name?: string; email?: string};
   company?: {name?: string};
   profitUnlocked?: boolean;
@@ -86,9 +90,9 @@ type Store = {
   importDemoMasterDataApi: () => Promise<boolean>;
 
   // Server-side pagination and queries
-  fetchCustomersPage: (query?: {page?: number; limit?: number; q?: string; status?: string; type?: string}) => Promise<PaginationResult<Customer>>;
-  fetchSuppliersPage: (query?: {page?: number; limit?: number; q?: string; status?: string}) => Promise<PaginationResult<Supplier>>;
-  fetchProductsPage: (query?: {page?: number; limit?: number; q?: string; category?: string; status?: string}) => Promise<PaginationResult<Product>>;
+  fetchCustomersPage: (query?: {page?: number; limit?: number; q?: string; status?: string; type?: string}, signal?: AbortSignal) => Promise<PaginationResult<Customer>>;
+  fetchSuppliersPage: (query?: {page?: number; limit?: number; q?: string; status?: string}, signal?: AbortSignal) => Promise<PaginationResult<Supplier>>;
+  fetchProductsPage: (query?: {page?: number; limit?: number; q?: string; category?: string; status?: string; stock?: string}, signal?: AbortSignal) => Promise<PaginationResult<Product>>;
 
   // Phase 3 & 3.5: Purchases, Stock Receipt, Inventory and Supplier Settlement
   savePurchaseApi: (p: any, postImmediately?: boolean, existingId?: string, version?: number) => Promise<{success: boolean; purchase?: any; error?: string}>;
@@ -197,6 +201,7 @@ function emptyLiveState(): State {
 const Context = createContext<Store | null>(null);
 
 export function StoreProvider({children}: {children: ReactNode}) {
+  useBusinessDate();
   const [state, setState] = useState<State>(() => structuredClone(seed));
   const [clientReady, setClientReady] = useState(false);
   useEffect(() => {
@@ -237,10 +242,18 @@ export function StoreProvider({children}: {children: ReactNode}) {
   const [openingStatus, setOpeningStatus] = useState<OpeningStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  function notify(s: string) {
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshRequest = useRef(0);
+  const sessionTenant = useRef<string | null>(null);
+  const notify = useCallback((s: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(s);
-    setTimeout(() => setToast(''), 4500);
-  }
+    toastTimer.current = setTimeout(() => setToast(''), 4500);
+  }, []);
+  useEffect(() => () => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    refreshRequest.current += 1;
+  }, []);
 
   function run(fn: (s: State) => State, message: string) {
     if (isLive) {
@@ -258,10 +271,19 @@ export function StoreProvider({children}: {children: ReactNode}) {
   }
 
   const refreshMasterData = useCallback(async () => {
+    refreshRequest.current += 1;
+    const requestId = refreshRequest.current;
+    const current = () => refreshRequest.current === requestId;
+    // Shared startup reads settle normally. Invalidation prevents stale writes,
+    // including React Strict Mode cleanup, without aborting fetch body streams.
+    const options = {cache: 'no-store' as const};
     try {
       setIsLoading(true);
-      const meRes = await fetch('/api/auth/me', {cache: 'no-store'});
+      const meRes = await fetch('/api/auth/me', options);
+      if (!current()) return;
       if (!meRes.ok) {
+        if (meRes.status !== 401 && meRes.status !== 403) throw new Error('Could not check your company account. Please retry.');
+        sessionTenant.current = null;
         setIsLive(false);
         setState(structuredClone(seed));
         setBusinessDataMode('demo-only');
@@ -272,18 +294,41 @@ export function StoreProvider({children}: {children: ReactNode}) {
         return;
       }
       const meData = await meRes.json();
+      if (!current()) return;
+      const tenantId = typeof meData.tenantId === 'string' ? meData.tenantId : null;
+      // Retain data only when the authenticated company is unchanged.
+      if (!tenantId || sessionTenant.current !== tenantId) {
+        setState(emptyLiveState());
+        setOpeningStatus(null);
+      }
+      sessionTenant.current = tenantId;
       setCompanySession(meData);
       setBusinessDataMode(meData.businessDataMode || 'live');
       setIsLive(true);
-      setState(emptyLiveState());
       setRole(meData.profitUnlocked ? 'Owner' : 'Staff');
 
-      const bootRes = await fetch('/api/master/bootstrap');
+      // These snapshots are used by existing callers. Load them concurrently
+      // with bootstrap while isolating their optional failures.
+      const loadOptional = async (url: string) => {
+        try {
+          const response = await fetch(url, options);
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'Could not refresh records.');
+          return data;
+        } catch (error) {
+          if (current()) console.warn('Could not refresh purchase/payment records:', error);
+          return null;
+        }
+      };
+      const purchasesPromise = loadOptional('/api/purchases?limit=50');
+      const paymentsPromise = loadOptional('/api/purchases/payments?limit=50');
+      const bootRes = await fetch('/api/master/bootstrap', options);
+      if (!current()) return;
       if (!bootRes.ok) {
-        setIsLoading(false);
-        return;
+        throw new Error('Could not refresh workspace data. Please retry.');
       }
       const boot = await bootRes.json();
+      if (!current()) return;
 
       setOpeningStatus(boot.opening || boot.openingStatus || null);
 
@@ -320,19 +365,16 @@ export function StoreProvider({children}: {children: ReactNode}) {
 
       // Hydrate Phase 3 purchases and payments
       try {
-        const [purRes, payRes] = await Promise.all([
-          fetch('/api/purchases?limit=50'),
-          fetch('/api/purchases/payments?limit=50'),
-        ]);
-        if (purRes.ok) {
-          const purData = await purRes.json();
+        const [purData, payData] = await Promise.all([purchasesPromise, paymentsPromise]);
+        if (!current()) return;
+        if (!purData || !payData) notify('Some purchase or payment records could not refresh. Please retry.');
+        if (purData) {
           setState((prev) => ({
             ...prev,
             purchases: (purData.records || []).map(mapPurchaseFromApi),
           }));
         }
-        if (payRes.ok) {
-          const payData = await payRes.json();
+        if (payData) {
           setState((prev) => ({
             ...prev,
             payments: (payData.records || []).map(mapPaymentFromApi),
@@ -342,11 +384,14 @@ export function StoreProvider({children}: {children: ReactNode}) {
         console.warn('Could not hydrate purchases/payments:', e);
       }
     } catch (err) {
-      console.error('Failed to bootstrap master data:', err);
+      if (current()) {
+        console.error('Failed to bootstrap master data:', err);
+        notify(err instanceof Error ? err.message : 'Could not refresh workspace data. Please retry.');
+      }
     } finally {
-      setIsLoading(false);
+      if (current()) setIsLoading(false);
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     refreshMasterData();
@@ -913,7 +958,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchOpeningDraftApi() {
+  const fetchOpeningDraftApi = useCallback(async () => {
     try {
       const res = await fetch('/api/master/opening');
       const data = await res.json();
@@ -924,7 +969,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     } catch {
       return null;
     }
-  }
+  }, []);
 
   async function saveOpeningDraftApi(draft: any) {
     try {
@@ -978,14 +1023,14 @@ export function StoreProvider({children}: {children: ReactNode}) {
 
   // --- Server-Side Pagination Query Methods ---
 
-  async function fetchCustomersPage(query: {page?: number; limit?: number; q?: string; status?: string; type?: string} = {}) {
+  const fetchCustomersPage = useCallback(async (query: {page?: number; limit?: number; q?: string; status?: string; type?: string} = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
     if (query.q) p.set('q', query.q);
     if (query.status) p.set('status', query.status);
     if (query.type) p.set('type', query.type);
-    const res = await fetch(`/api/master/customers?${p.toString()}`);
+    const res = await fetch(`/api/master/customers?${p.toString()}`, {signal, cache: 'no-store'});
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load customers');
     return {
@@ -994,15 +1039,15 @@ export function StoreProvider({children}: {children: ReactNode}) {
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, []);
 
-  async function fetchSuppliersPage(query: {page?: number; limit?: number; q?: string; status?: string} = {}) {
+  const fetchSuppliersPage = useCallback(async (query: {page?: number; limit?: number; q?: string; status?: string} = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
     if (query.q) p.set('q', query.q);
     if (query.status) p.set('status', query.status);
-    const res = await fetch(`/api/master/suppliers?${p.toString()}`);
+    const res = await fetch(`/api/master/suppliers?${p.toString()}`, {signal, cache: 'no-store'});
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load suppliers');
     return {
@@ -1011,16 +1056,17 @@ export function StoreProvider({children}: {children: ReactNode}) {
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, []);
 
-  async function fetchProductsPage(query: {page?: number; limit?: number; q?: string; category?: string; status?: string} = {}) {
+  const fetchProductsPage = useCallback(async (query: {page?: number; limit?: number; q?: string; category?: string; status?: string; stock?: string} = {}, signal?: AbortSignal) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
     if (query.q) p.set('q', query.q);
     if (query.category) p.set('category', query.category);
     if (query.status) p.set('status', query.status);
-    const res = await fetch(`/api/master/products?${p.toString()}`);
+    if (query.stock) p.set('stock', query.stock);
+    const res = await fetch(`/api/master/products?${p.toString()}`, {signal, cache: 'no-store'});
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load products');
     return {
@@ -1029,7 +1075,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, []);
 
   // --- Phase 3 Live Purchases & Supplier Settlement Methods ---
 
@@ -1876,7 +1922,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
         body: JSON.stringify({
           quotationId: id,
           expectedVersion: version,
-          invoiceDate: invoiceDate || TODAY,
+          invoiceDate: invoiceDate || businessDate(),
           idempotencyKey: `quote-convert-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         }),
       });
@@ -2565,7 +2611,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
         fetchCustomerProfileApi,
       }}
     >
-      {clientReady ? children : <div role="status" aria-live="polite" className="body-pad">Loading workspace…</div>}
+      {clientReady ? children : <LoadingSkeleton label="Loading workspace…" />}
       {toast && (
         <div className="toast" role="status">
           {toast}

@@ -3,7 +3,7 @@ import ProfitAccess from './profit-access';
 import AttentionMenu from './attention-menu';
 import Link from 'next/link';
 import {usePathname, useRouter} from 'next/navigation';
-import {useEffect, useRef, useState, ReactNode} from 'react';
+import {useEffect, useRef, useState, Fragment, ReactNode} from 'react';
 import {
   Monitor,
   LayoutDashboard,
@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import {useStore} from './store';
 import {useAppInstall} from './use-app-install';
+import {useBusinessDate} from './use-business-date';
 
 const primaryItems = [
   ['/', 'Dashboard', LayoutDashboard],
@@ -98,6 +99,8 @@ function isCurrentRoute(path: string, href: string) {
 }
 
 export default function Shell({children}: {children: ReactNode}) {
+  const currentBusinessDate = useBusinessDate();
+  const [acknowledgedDate, setAcknowledgedDate] = useState(currentBusinessDate);
   const path = usePathname();
   const router = useRouter();
   const {state, isLive, isLoading, companySession, refreshMasterData, notify, loginAsLiveCompany} = useStore();
@@ -420,6 +423,12 @@ export default function Shell({children}: {children: ReactNode}) {
         </header>
 
         <main>
+          {currentBusinessDate !== acknowledgedDate && (
+            <div className="notice" role="status">
+              The business date is now {currentBusinessDate}. Review the date on any unfinished bill before saving.
+              {' '}<button className="link-button" type="button" onClick={() => setAcknowledgedDate(currentBusinessDate)}>Got it</button>
+            </div>
+          )}
           {!isLive && (
             <div className="module-migration-notice preview" role="status" style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem'}}>
               <div>
@@ -449,7 +458,11 @@ export default function Shell({children}: {children: ReactNode}) {
               {!path.startsWith('/settings') && <Link className="btn" href="/settings">Open Settings</Link>}
             </div>
           )}
-          {companySetupComplete || setupPageAllowed || isLoading ? children : (
+          {companySetupComplete || setupPageAllowed || isLoading ? (
+            <Fragment key={isLive ? companySession?.tenantId || 'loading-company' : 'demo-workspace'}>
+              {children}
+            </Fragment>
+          ) : (
             <section className="empty-state" style={{margin:'2rem'}}>
               <Building2 size={36}/>
               <h2>Company setup required</h2>

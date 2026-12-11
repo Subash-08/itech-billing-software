@@ -4,6 +4,7 @@ import {AppError} from './db';
 import {Identity} from './security';
 import {recordAudit} from './audit';
 import {uid} from '../lib/domain';
+import {allocateWarrantyReturn} from '../lib/warranty-coverage';
 import {cumulativeCostSlice} from '../lib/pricing-helper';
 import {todayInKolkata} from './purchase-schema';
 import {canonicalSerialKey, resolveSerialUnit, transitionSerialUnit} from './serial-identity';
@@ -474,20 +475,24 @@ export async function createCustomerReturn(
             {session}
           );
         } else {
-          // Track remaining covered quantity on non-serialized warranties
-          const nonSerWar = await col(db, 'warranties').findOne(
-            {tenantId, invoiceId: invoice._id, invoiceLineId: line.lineId, status: 'Active'},
+          const warranties = await col(db, 'warranties').find(
+            {tenantId, invoiceId: invoice._id, invoiceLineId: line.lineId, status: {$in: ['Active', 'Expired', 'Claimed']}},
             {session}
-          );
-          if (nonSerWar) {
-            const currentRem = nonSerWar.remainingQuantity ?? nonSerWar.quantity ?? line.quantity;
-            const remW = currentRem - input.quantity;
+          ).sort({createdAt: 1, _id: 1}).toArray();
+          const currentQuantities = warranties.map(warranty =>
+            warranty.remainingQuantity ?? warranty.quantity ?? line.quantity);
+          const remainingQuantities = allocateWarrantyReturn(currentQuantities, input.quantity);
+          for (let index = 0; index < warranties.length; index++) {
+            if (remainingQuantities[index] === currentQuantities[index]) continue;
+            const warranty = warranties[index];
+            const remainingQuantity = remainingQuantities[index];
             await col(db, 'warranties').updateOne(
-              {_id: nonSerWar._id, tenantId},
+              {_id: warranty._id, tenantId},
               {
                 $set: {
-                  remainingQuantity: Math.max(0, remW),
-                  status: remW <= 0 ? 'Returned' : 'Active',
+                  remainingQuantity,
+                  status: remainingQuantity === 0 ? 'Returned' : warranty.status,
+                  ...(remainingQuantity === 0 ? {returnedAt: now} : {}),
                   returnId,
                   updatedAt: now,
                 },

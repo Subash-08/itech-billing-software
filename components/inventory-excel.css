@@ -1,0 +1,90 @@
+.inventory-excel-stack {
+  display: grid;
+  gap: 1rem;
+}
+
+.inventory-excel-option,
+.inventory-excel-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+
+.inventory-excel-option {
+  border: 1px solid var(--border, #d9e3ee);
+  padding: .85rem;
+  border-radius: 10px;
+  background: var(--surface, #fff);
+}
+
+.inventory-excel-option > div {
+  flex: 1 1 210px;
+}
+
+.inventory-excel-option p,
+.inventory-excel-row-details p {
+  margin: .35rem 0 0;
+}
+
+.inventory-excel-draft {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: .65rem;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  padding: .75rem .4rem;
+  border: 0;
+  border-bottom: 1px solid var(--border, #d9e3ee);
+}
+
+.inventory-excel-draft span {
+  display: grid;
+  gap: .15rem;
+}
+
+.inventory-excel-table .inventory-excel-row-details {
+  min-width: 185px;
+  max-width: 350px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.inventory-excel-row-details details {
+  margin-top: .35rem;
+}
+
+.inventory-excel-row-details ul {
+  padding-inline-start: 1rem;
+}
+
+.inventory-excel-status {
+  display: inline-block;
+  padding: .2rem .45rem;
+  border-radius: 6px;
+  color: #354052;
+  background: #eef2f7;
+}
+
+.inventory-excel-status[data-status='Ready'] {
+  color: #125444;
+  background: #e0f5ef;
+}
+
+.inventory-excel-status[data-status='NeedsDetails'],
+.inventory-excel-status[data-status='Conflict'] {
+  color: #734910;
+  background: #fff0d7;
+}
+
+.inventory-excel-stack :focus-visible {
+  outline: 2px solid #177b8f;
+  outline-offset: 2px;
+}
+
+@media (max-width: 560px) {
+  .inventory-excel-option > div { flex-basis: 100%; }
+}

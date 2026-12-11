@@ -1,4 +1,5 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 import {useState, useEffect, useRef} from 'react';
 import Analytics from './analytics';
 import LiveSalesChart from './live-sales-chart';
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 import {useStore} from './store';
 import {Card, Stat, PageHead, Badge} from './ui';
-import {TODAY, roundedTotal, money, shortMoney, accountBalance, balance} from '@/lib/domain';
+import {roundedTotal, money, shortMoney, accountBalance, balance} from '@/lib/domain';
 
 function shiftDate(date: string, days: number) {
   return new Date(new Date(date + 'T12:00:00').getTime() + days * 86400000).toISOString().slice(0, 10);
@@ -32,16 +33,16 @@ export default function Dashboard() {
   const [loadError, setLoadError] = useState('');
   const [revision, setRevision] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const [dashboardDate, setDashboardDate] = useState(TODAY);
+  const [dashboardDate, setDashboardDate] = useState(businessDate());
   const [summaryPreset, setSummaryPreset] = useState<'today' | '7d' | 'custom'>('today');
-  const [customFrom, setCustomFrom] = useState(TODAY);
-  const [customTo, setCustomTo] = useState(TODAY);
+  const [customFrom, setCustomFrom] = useState(businessDate());
+  const [customTo, setCustomTo] = useState(businessDate());
   const lastLoadedAt = useRef(0);
   const summaryFrom = summaryPreset === 'today' ? dashboardDate : summaryPreset === '7d' ? shiftDate(dashboardDate, -6) : customFrom;
   const summaryTo = summaryPreset === 'custom' ? customTo : dashboardDate;
 
   const changeDashboardDate = (value: string) => {
-    const nextDate = value || TODAY;
+    const nextDate = value || businessDate();
     setDashboardDate(nextDate);
     setSummaryPreset('today');
     setCustomFrom(nextDate);
@@ -110,7 +111,7 @@ export default function Dashboard() {
   const todayMovements = isLive && liveData
     ? liveData.todayMovements || []
     : state.payments
-        .filter((p) => p.date === TODAY)
+        .filter((p) => p.date === businessDate())
         .slice(0, 4)
         .map((p) => ({
           id: p.id,
@@ -193,7 +194,7 @@ export default function Dashboard() {
                 aria-label="Dashboard date"
                 type="date"
                 value={dashboardDate}
-                max={isLive ? (liveData?.todayDate || TODAY) : TODAY}
+                max={isLive ? (liveData?.todayDate || businessDate()) : businessDate()}
                 onChange={event => changeDashboardDate(event.target.value)}
               />
             </label>
@@ -318,7 +319,7 @@ export default function Dashboard() {
           </div>
           <p>See how issued sales are moving over time.</p>
         </div>
-        {isLive ? <LiveSalesChart rows={liveData?.salesTrend || []} today={liveData?.todayDate || TODAY}/> : <Analytics />}
+        {isLive ? <LiveSalesChart rows={liveData?.salesTrend || []} today={liveData?.todayDate || businessDate()}/> : <Analytics />}
       </section>
 
       <section className="dashboard-records-region" aria-labelledby="activity-title">

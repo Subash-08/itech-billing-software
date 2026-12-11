@@ -5,8 +5,9 @@ import Link from 'next/link';
 import {useEffect} from 'react';
 import {usePathname, useRouter, useSearchParams} from 'next/navigation';
 import {Empty} from './ui';
+import {LoadingSkeleton} from './loading-skeleton';
 
-const loading = () => <div className="empty">Opening this module…</div>;
+const loading = () => <LoadingSkeleton label="Opening this module…" />;
 const Dashboard = dynamic(() => import('./dashboard'), {loading});
 const People = dynamic(() => import('./people'), {loading});
 const Inventory = dynamic(() => import('./inventory'), {loading});

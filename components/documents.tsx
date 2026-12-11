@@ -1,4 +1,6 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
+import {LoadingSkeleton} from './loading-skeleton';
 
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
@@ -25,7 +27,6 @@ import {
   Bill,
   Line,
   Purchase,
-  TODAY,
   uid,
   totals,
   lineTotal,
@@ -187,9 +188,9 @@ export function DocumentComposer({
   });
 
 
-  const [date, setDate] = useState(TODAY);
+  const [date, setDate] = useState(businessDate());
   const [due, setDue] = useState(
-    existing?.due || nextDate(TODAY, purchase ? 30 : quotation ? 7 : 0)
+    existing?.due || nextDate(businessDate(), purchase ? 30 : quotation ? 7 : 0)
   );
   const [taxMode, setTaxMode] = useState<'Intra-state' | 'Inter-state'>(
     existing?.taxMode || source?.taxMode || 'Intra-state'
@@ -332,7 +333,7 @@ export function DocumentComposer({
   // Phase 3.5 & 4 Modals
   const [postModalOpen, setPostModalOpen] = useState(false);
   const [postInvoiceNumber, setPostInvoiceNumber] = useState('');
-  const [postInvoiceDate, setPostInvoiceDate] = useState(TODAY);
+  const [postInvoiceDate, setPostInvoiceDate] = useState(businessDate());
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payAccount, setPayAccount] = useState('Cash');
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
@@ -1463,7 +1464,7 @@ export function DocumentComposer({
             </Field>
 
             <Field label="Date">
-              <input type="date" max={TODAY} value={date} onChange={(e) => setDate(e.target.value)} />
+              <input type="date" max={businessDate()} value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
 
             <Field label={quotation ? 'Valid until' : 'Due date'}>
@@ -2307,7 +2308,7 @@ export function DocumentComposer({
                 <input
                   required
                   type="date"
-                  max={TODAY}
+                  max={businessDate()}
                   value={postInvoiceDate}
                   onChange={(e) => setPostInvoiceDate(e.target.value)}
                 />
@@ -2341,7 +2342,7 @@ export function DocumentComposer({
                 />
               </Field>
               <Field label="Supplier invoice date *">
-                <input required type="date" max={TODAY} value={postInvoiceDate} onChange={(e) => setPostInvoiceDate(e.target.value)} />
+                <input required type="date" max={businessDate()} value={postInvoiceDate} onChange={(e) => setPostInvoiceDate(e.target.value)} />
               </Field>
               <Field label="Payment account">
                 <select value={payAccount} onChange={(e) => setPayAccount(e.target.value)}>
@@ -2561,7 +2562,7 @@ function LivePurchaseLifecycle({
   const [reasonText, setReasonText] = useState('');
   const [busy, setBusy] = useState(false);
   const [invoiceNumber, setInvoiceNumber] = useState(record.reference || '');
-  const [invoiceDate, setInvoiceDate] = useState(TODAY);
+  const [invoiceDate, setInvoiceDate] = useState(businessDate());
 
   const canConfirm = record.documentStatus === 'Draft';
   const canPost = record.billStatus === 'NotPosted' && record.documentStatus !== 'Cancelled';
@@ -2650,7 +2651,7 @@ function LivePurchaseLifecycle({
                 <input
                   required
                   type="date"
-                  max={TODAY}
+                  max={businessDate()}
                   value={invoiceDate}
                   onChange={(event) => setInvoiceDate(event.target.value)}
                 />
@@ -3251,7 +3252,7 @@ export default function Documents({
 
   if (id && isLive && (detailLoading || (!detailData && !detailError))) {
     const documentName = purchase ? 'purchase' : quotation ? 'quotation' : 'invoice';
-    return <Empty title={`Loading ${documentName}…`} text={`Loading the live ${documentName} details. A newly created document may take a moment to appear.`} />;
+    return <LoadingSkeleton label={`Loading ${documentName}…`} />;
   }
   if (id && isLive && detailError) {
     const missing = /not found/i.test(detailError);
@@ -3400,7 +3401,7 @@ export default function Documents({
                       setActionBusy(true);
                       try {
                         const version = detailData?.raw?.version ?? record.version ?? 1;
-                        const result = await convertQuotationApi(id, version, TODAY);
+                        const result = await convertQuotationApi(id, version, businessDate());
                         if (!result.success || !result.draft) {
                           notify(result.error || 'Could not convert quotation.');
                           return;
@@ -4302,16 +4303,16 @@ export default function Documents({
                     ['1D', 0], ['7D', 6], ['30D', 29],
                   ].map(([label, days]) => (
                     <button key={String(label)} type="button" className="period-chip" onClick={() => {
-                      const end = new Date(`${TODAY}T12:00:00Z`);
+                      const end = new Date(`${businessDate()}T12:00:00Z`);
                       const start = new Date(end);
                       start.setUTCDate(start.getUTCDate() - Number(days));
                       setInvoiceDateFrom(start.toISOString().slice(0, 10));
-                      setInvoiceDateTo(TODAY);
+                      setInvoiceDateTo(businessDate());
                     }}>{label}</button>
                   ))}
                   <button type="button" className="period-chip" onClick={() => {
-                    setInvoiceDateFrom(TODAY.slice(0, 8) + '01');
-                    setInvoiceDateTo(TODAY);
+                    setInvoiceDateFrom(businessDate().slice(0, 8) + '01');
+                    setInvoiceDateTo(businessDate());
                   }}>This month</button>
                 </div>
                 <input aria-label="Invoice date from" type="date" value={invoiceDateFrom} max={invoiceDateTo || undefined} onChange={(e) => setInvoiceDateFrom(e.target.value)} />
@@ -4408,18 +4409,9 @@ export default function Documents({
           </div>
 
           {!list.length && (
-            <Empty
-              title={
-                (purchase && purchaseListLoading) || (quotation && quotationListLoading) || (!purchase && !quotation && invoiceListLoading)
-                  ? 'Loading live records…'
-                  : 'No matching records'
-              }
-              text={
-                (purchase && purchaseListLoading) || (quotation && quotationListLoading) || (!purchase && !quotation && invoiceListLoading)
-                  ? 'Records are being loaded from your company account.'
-                  : 'No records match the selected filters.'
-              }
-            />
+            (purchase && purchaseListLoading) || (quotation && quotationListLoading) || (!purchase && !quotation && invoiceListLoading)
+              ? <LoadingSkeleton compact label="Loading live records…" />
+              : <Empty title="No matching records" text="No records match the selected filters." />
           )}
           <div className="table-footer">
             {purchase && isLive && purchasePageData ? (

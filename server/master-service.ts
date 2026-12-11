@@ -776,6 +776,7 @@ export async function listProducts(identity: Identity, query: PaginationQuery) {
   if (query.category && query.category !== 'All') {
     filter.category = query.category;
   }
+  if (query.stock === 'Used') filter.condition = 'Used';
 
   if (query.q) {
     const escaped = query.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -788,15 +789,29 @@ export async function listProducts(identity: Identity, query: PaginationQuery) {
     ];
   }
 
-  const [rawProducts, total] = await Promise.all([
-    col(db, 'products')
-      .find(filter)
-      .sort({createdAt: -1})
-      .skip(skip)
-      .limit(limit)
-      .toArray(),
-    col(db, 'products').countDocuments(filter),
-  ]);
+  const productCollection = col(db, 'products');
+  const {rawProducts, total} = query.stock === 'Low stock'
+    ? await productCollection.aggregate<{records: any[]; counts: {total: number}[]}>([
+      {$match: filter},
+      {$lookup: {
+        from: 'stockLots', localField: '_id', foreignField: 'productId',
+        pipeline: [
+          {$match: {tenantId: identity.tenantId}},
+          {$group: {_id: null, sellable: {$sum: {$ifNull: ['$quantitySellable', '$quantityRemaining', 0]}}}},
+        ],
+        as: 'stockSummary',
+      }},
+      {$match: {$expr: {$lte: [{$ifNull: [{$first: '$stockSummary.sellable'}, 0]}, {$ifNull: ['$low', 2]}]}}},
+      {$unset: 'stockSummary'},
+      {$facet: {
+        records: [{$sort: {createdAt: -1, _id: 1}}, {$skip: skip}, {$limit: limit}],
+        counts: [{$count: 'total'}],
+      }},
+    ]).next().then(result => ({rawProducts: result?.records ?? [], total: result?.counts[0]?.total ?? 0}))
+    : await Promise.all([
+      productCollection.find(filter).sort({createdAt: -1, _id: 1}).skip(skip).limit(limit).toArray(),
+      productCollection.countDocuments(filter),
+    ]).then(([rawProducts, total]) => ({rawProducts, total}));
 
   // Aggregate real on-hand stock and serial numbers per product
   const productIds = rawProducts.map((p) => p._id);
@@ -805,7 +820,11 @@ export async function listProducts(identity: Identity, query: PaginationQuery) {
     col(db, 'stockLots')
       .aggregate([
         {$match: {tenantId: identity.tenantId, productId: {$in: productIds}, quantityRemaining: {$gt: 0}}},
-        {$group: {_id: '$productId', totalStock: {$sum: '$quantityRemaining'}}},
+        {$group: {
+          _id: '$productId',
+          totalStock: {$sum: '$quantityRemaining'},
+          availableStock: {$sum: {$ifNull: ['$quantitySellable', '$quantityRemaining', 0]}},
+        }},
       ])
       .toArray(),
     col(db, 'serialUnits')
@@ -816,12 +835,13 @@ export async function listProducts(identity: Identity, query: PaginationQuery) {
       .toArray(),
   ]);
 
-  const stockMap = new Map(lotSums.map((s) => [s._id, s.totalStock]));
+  const stockMap = new Map(lotSums.map((s) => [s._id, s]));
   const serialMap = new Map(serialGroups.map((g) => [g._id, g.serials]));
 
   const records = rawProducts.map((p) => ({
     ...p,
-    stock: stockMap.get(p._id) || 0,
+    stock: stockMap.get(p._id)?.totalStock || 0,
+    availableStock: stockMap.get(p._id)?.availableStock || 0,
     serials: serialMap.get(p._id) || [],
   }));
 
@@ -858,171 +878,179 @@ export async function getProductById(identity: Identity, id: string) {
   };
 }
 
-export async function createProduct(identity: Identity, input: ProductInput) {
+export async function createProduct(identity: Identity, input: ProductInput, transaction?: {db: Db; session: ClientSession}) {
+  if (transaction) return createProductInTransaction(identity, input, transaction.db, transaction.session);
   const client = await mongo();
   const session = client.startSession();
 
   try {
     return await session.withTransaction(async () => {
       const db = client.db(process.env.MONGODB_DB || 'itech_dev');
-
-      if (input.preferredSupplierId) {
-        const supp = await col(db, 'suppliers').findOne(
-          {_id: input.preferredSupplierId, tenantId: identity.tenantId, status: 'Active'},
-          {session}
-        );
-        if (!supp) throw new AppError(404, 'Supplier not found.');
-      }
-
-      const id = uid('PRD');
-      const isSerialTracked =
-        input.isSerialTracked !== undefined
-          ? input.isSerialTracked
-          : SERIALIZED_CATEGORIES.includes(input.category);
-
-      const record = {
-        _id: id,
-        tenantId: identity.tenantId,
-        name: input.name,
-        description: input.description || '',
-        category: input.category,
-        brand: input.brand,
-        condition: input.condition,
-        model: input.model || '',
-        hsn: input.hsn.trim(),
-        costPaise: input.costPaise,
-        sellingPricePaise: input.sellingPricePaise,
-        priceEntryMode: input.priceEntryMode,
-        taxBasisPoints: input.taxBasisPoints,
-        low: input.low,
-        warranty: input.warranty,
-        preferredSupplierId: input.preferredSupplierId || undefined,
-        isSerialTracked,
-        status: 'Active',
-        createdAt: new Date(),
-        createdBy: identity.userId,
-        updatedAt: new Date(),
-        updatedBy: identity.userId,
-      };
-
-      await col(db, 'products').insertOne(record, {session});
-
-      await recordAudit(db, {
-        identity,
-        action: 'Created product',
-        entityType: 'product',
-        entityId: id,
-        after: record,
-        detail: `Added product ${record.name} (${id})`,
-      }, session);
-
-      return {...record, stock: 0, serials: []};
+      return createProductInTransaction(identity, input, db, session);
     });
   } finally {
     await session.endSession();
   }
 }
 
-export async function updateProduct(identity: Identity, id: string, input: ProductInput) {
+async function createProductInTransaction(identity: Identity, input: ProductInput, db: Db, session: ClientSession) {
+  if (input.preferredSupplierId) {
+    const supp = await col(db, 'suppliers').findOne(
+      {_id: input.preferredSupplierId, tenantId: identity.tenantId, status: 'Active'},
+      {session}
+    );
+    if (!supp) throw new AppError(404, 'Supplier not found.');
+  }
+
+  const id = uid('PRD');
+  const isSerialTracked =
+    input.isSerialTracked !== undefined
+      ? input.isSerialTracked
+      : SERIALIZED_CATEGORIES.includes(input.category);
+
+  const record = {
+    _id: id,
+    tenantId: identity.tenantId,
+    name: input.name,
+    description: input.description || '',
+    category: input.category,
+    brand: input.brand,
+    condition: input.condition,
+    model: input.model || '',
+    hsn: input.hsn.trim(),
+    costPaise: input.costPaise,
+    sellingPricePaise: input.sellingPricePaise,
+    priceEntryMode: input.priceEntryMode,
+    taxBasisPoints: input.taxBasisPoints,
+    low: input.low,
+    warranty: input.warranty,
+    preferredSupplierId: input.preferredSupplierId || undefined,
+    isSerialTracked,
+    status: 'Active',
+    createdAt: new Date(),
+    createdBy: identity.userId,
+    updatedAt: new Date(),
+    updatedBy: identity.userId,
+  };
+
+  await col(db, 'products').insertOne(record, {session});
+
+  await recordAudit(db, {
+    identity,
+    action: 'Created product',
+    entityType: 'product',
+    entityId: id,
+    after: record,
+    detail: `Added product ${record.name} (${id})`,
+  }, session);
+
+  return {...record, stock: 0, serials: []};
+}
+
+export async function updateProduct(identity: Identity, id: string, input: ProductInput, transaction?: {db: Db; session: ClientSession}) {
+  if (transaction) return updateProductInTransaction(identity, id, input, transaction.db, transaction.session);
   const client = await mongo();
   const session = client.startSession();
 
   try {
     return await session.withTransaction(async () => {
       const db = client.db(process.env.MONGODB_DB || 'itech_dev');
-      const existing = await col(db, 'products').findOne({_id: id, tenantId: identity.tenantId}, {session});
-      if (!existing) throw new AppError(404, 'Product not found.');
-
-      if (existing.status === 'Archived') {
-        throw new AppError(400, 'Cannot update an archived product. Restore the record first.');
-      }
-
-      if (input.preferredSupplierId) {
-        const supp = await col(db, 'suppliers').findOne(
-          {_id: input.preferredSupplierId, tenantId: identity.tenantId, status: 'Active'},
-          {session}
-        );
-        if (!supp) throw new AppError(404, 'Supplier not found.');
-      }
-
-      const targetTracking =
-        input.isSerialTracked !== undefined
-          ? input.isSerialTracked
-          : existing.isSerialTracked;
-
-      if (targetTracking !== existing.isSerialTracked) {
-        // Tracking mode is part of every document's immutable product snapshot.
-        // Do not create a mixed identity where an older draft expects quantities
-        // while a later receipt or sale expects per-unit serials (or vice versa).
-        const referencedCollections: Array<{name: string; filter: Record<string, unknown>}> = [
-          {name: 'stockLots', filter: {productId: id}},
-          {name: 'stockMovements', filter: {productId: id}},
-          {name: 'stockReservations', filter: {productId: id}},
-          {name: 'purchases', filter: {'lines.productId': id}},
-          {name: 'invoices', filter: {'lines.productId': id}},
-          {name: 'quotations', filter: {'lines.productId': id}},
-          {name: 'serviceJobs', filter: {'parts.productId': id}},
-        ];
-        let isReferenced = false;
-        for (const reference of referencedCollections) {
-          const match = await col(db, reference.name).findOne(
-            {tenantId: identity.tenantId, ...reference.filter},
-            {session, projection: {_id: 1}}
-          );
-          if (match) {
-            isReferenced = true;
-            break;
-          }
-        }
-        if (isReferenced) {
-          throw new AppError(
-            409,
-            'Serial tracking cannot be changed after this product is used in stock or a business document. Create a new product with the required tracking mode.'
-          );
-        }
-      }
-
-      const update = {
-        name: input.name,
-        description: input.description || '',
-        category: input.category,
-        brand: input.brand,
-        condition: input.condition,
-        model: input.model || '',
-        hsn: input.hsn.trim(),
-        costPaise: input.costPaise,
-        sellingPricePaise: input.sellingPricePaise,
-        priceEntryMode: input.priceEntryMode,
-        taxBasisPoints: input.taxBasisPoints,
-        low: input.low,
-        warranty: input.warranty,
-        preferredSupplierId: input.preferredSupplierId || undefined,
-        isSerialTracked: targetTracking,
-        updatedAt: new Date(),
-        updatedBy: identity.userId,
-      };
-
-      await col(db, 'products').updateOne(
-        {_id: id, tenantId: identity.tenantId},
-        {$set: update},
-        {session}
-      );
-
-      await recordAudit(db, {
-        identity,
-        action: 'Updated product',
-        entityType: 'product',
-        entityId: id,
-        before: existing,
-        after: {...existing, ...update},
-        detail: `Updated product ${input.name} (${id})`,
-      }, session);
-
-      return {...existing, ...update};
+      return updateProductInTransaction(identity, id, input, db, session);
     });
   } finally {
     await session.endSession();
   }
+}
+
+async function updateProductInTransaction(identity: Identity, id: string, input: ProductInput, db: Db, session: ClientSession) {  const existing = await col(db, 'products').findOne({_id: id, tenantId: identity.tenantId}, {session});
+  if (!existing) throw new AppError(404, 'Product not found.');
+
+  if (existing.status === 'Archived') {
+    throw new AppError(400, 'Cannot update an archived product. Restore the record first.');
+  }
+
+  if (input.preferredSupplierId) {
+    const supp = await col(db, 'suppliers').findOne(
+      {_id: input.preferredSupplierId, tenantId: identity.tenantId, status: 'Active'},
+      {session}
+    );
+    if (!supp) throw new AppError(404, 'Supplier not found.');
+  }
+
+  const targetTracking =
+    input.isSerialTracked !== undefined
+      ? input.isSerialTracked
+      : existing.isSerialTracked;
+
+  if (targetTracking !== existing.isSerialTracked) {
+    // Tracking mode is part of every document's immutable product snapshot.
+    // Do not create a mixed identity where an older draft expects quantities
+    // while a later receipt or sale expects per-unit serials (or vice versa).
+    const referencedCollections: Array<{name: string; filter: Record<string, unknown>}> = [
+      {name: 'stockLots', filter: {productId: id}},
+      {name: 'stockMovements', filter: {productId: id}},
+      {name: 'stockReservations', filter: {productId: id}},
+      {name: 'purchases', filter: {'lines.productId': id}},
+      {name: 'invoices', filter: {'lines.productId': id}},
+      {name: 'quotations', filter: {'lines.productId': id}},
+      {name: 'serviceJobs', filter: {'parts.productId': id}},
+    ];
+    let isReferenced = false;
+    for (const reference of referencedCollections) {
+      const match = await col(db, reference.name).findOne(
+        {tenantId: identity.tenantId, ...reference.filter},
+        {session, projection: {_id: 1}}
+      );
+      if (match) {
+        isReferenced = true;
+        break;
+      }
+    }
+    if (isReferenced) {
+      throw new AppError(
+        409,
+        'Serial tracking cannot be changed after this product is used in stock or a business document. Create a new product with the required tracking mode.'
+      );
+    }
+  }
+
+  const update = {
+    name: input.name,
+    description: input.description || '',
+    category: input.category,
+    brand: input.brand,
+    condition: input.condition,
+    model: input.model || '',
+    hsn: input.hsn.trim(),
+    costPaise: input.costPaise,
+    sellingPricePaise: input.sellingPricePaise,
+    priceEntryMode: input.priceEntryMode,
+    taxBasisPoints: input.taxBasisPoints,
+    low: input.low,
+    warranty: input.warranty,
+    preferredSupplierId: input.preferredSupplierId || undefined,
+    isSerialTracked: targetTracking,
+    updatedAt: new Date(),
+    updatedBy: identity.userId,
+  };
+
+  await col(db, 'products').updateOne(
+    {_id: id, tenantId: identity.tenantId},
+    {$set: update},
+    {session}
+  );
+
+  await recordAudit(db, {
+    identity,
+    action: 'Updated product',
+    entityType: 'product',
+    entityId: id,
+    before: existing,
+    after: {...existing, ...update},
+    detail: `Updated product ${input.name} (${id})`,
+  }, session);
+
+  return {...existing, ...update};
 }
 
 export async function archiveProduct(identity: Identity, id: string) {

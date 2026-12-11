@@ -1,8 +1,9 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 
 import {useState, useEffect} from 'react';
 import {useStore} from './store';
-import {uid, TODAY} from '@/lib/domain';
+import {uid} from '@/lib/domain';
 import {uploadFile} from '@/lib/upload';
 import {Modal, Field, Btn} from './ui';
 
@@ -14,7 +15,7 @@ export default function WarrantyAdd({onClose}: {onClose: () => void}) {
   const [quantity, setQuantity] = useState(1);
   const [months, setMonths] = useState(12);
   const [provider, setProvider] = useState<'Manufacturer' | 'Shop'>('Manufacturer');
-  const [startDate, setStartDate] = useState(TODAY);
+  const [startDate, setStartDate] = useState(businessDate());
   const [notes, setNotes] = useState('');
   const [attachmentIds, setAttachmentIds] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);

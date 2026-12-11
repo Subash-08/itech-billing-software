@@ -1,8 +1,10 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
+import {LoadingSkeleton} from './loading-skeleton';
 
 import {useState, useEffect, useRef} from 'react';
 import {Modal, Field, Btn, Badge} from './ui';
-import {money, TODAY, uid, Line} from '@/lib/domain';
+import {money, uid, Line} from '@/lib/domain';
 import {useStore} from './store';
 import {Plus, Trash2, Check, AlertTriangle} from 'lucide-react';
 
@@ -509,10 +511,10 @@ export function StockAllocationModal({
 
         {loadError && <div role="alert" className="notice">{loadError} <Btn secondary onClick={() => setReload(n => n + 1)}>Retry stock loading</Btn></div>}
         {loading ? (
-          <p>Loading available stock lots…</p>
+          <LoadingSkeleton compact label="Loading available stock lots…" />
         ) : (
           <>
-            <div style={{display: 'flex', gap: '0.5rem', justifyContent: 'flex-end'}}>
+            <div style={{display: 'flex', flexWrap: 'wrap', gap: '0.5rem', justifyContent: 'flex-end'}}>
               <Btn secondary onClick={autoAllocate}>
                 Choose oldest stock (FIFO)
               </Btn>
@@ -648,7 +650,7 @@ export function CustomerReceiptModal({
   const [method, setMethod] = useState<'Cash' | 'UPI' | 'BankTransfer' | 'Card'>('Cash');
   const [amount, setAmount] = useState<string>(() => invoice.dueAmount > 0 ? invoice.dueAmount.toFixed(2) : '');
   const [reference, setReference] = useState('');
-  const [date, setDate] = useState(TODAY);
+  const [date, setDate] = useState(businessDate());
 
   if (!isOpen) return null;
 
@@ -706,7 +708,7 @@ export function CustomerReceiptModal({
             Remaining invoice balance: <strong>{money(invoice.dueAmount)}</strong>. You can record the full amount or a partial payment.
           </div>
           <Field label="Receipt Date *">
-            <input required type="date" max={TODAY} value={date} onChange={(e) => setDate(e.target.value)} />
+            <input required type="date" max={businessDate()} value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field label="Amount (₹) *">
             <input
@@ -854,7 +856,7 @@ export function QuotationReopenModal({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!validUntil || validUntil < TODAY) return notify('Validity date must be today or later.');
+          if (!validUntil || validUntil < businessDate()) return notify('Validity date must be today or later.');
           setBusy(true);
           try {
             const res = await reopenQuotationApi(quotationId, version, validUntil);
@@ -873,7 +875,7 @@ export function QuotationReopenModal({
         <div className="form-body">
           <p>Reopening will restore the quotation to Draft status so it can be edited, shared, or converted.</p>
           <Field label="New Validity Date *">
-            <input required type="date" min={TODAY} value={validUntil} onChange={(e) => setValidUntil(e.target.value)} />
+            <input required type="date" min={businessDate()} value={validUntil} onChange={(e) => setValidUntil(e.target.value)} />
           </Field>
         </div>
         <div className="form-actions">

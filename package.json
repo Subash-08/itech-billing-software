@@ -7,13 +7,13 @@
     "build": "next build --webpack",
     "start": "next start --hostname 127.0.0.1",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --project tsconfig.test.json && node --test tests/domain.test.mjs",
+    "test": "tsc --project tsconfig.test.json && node --test tests/domain.test.mjs tests/pricing-helper.test.mjs tests/supplier-payment-plan.test.mjs tests/financial-calculation-regressions.test.mjs tests/report-filters.test.mjs tests/business-date.test.mjs",
     "test:phase2": "node tests/phase2-isolation.test.mjs",
     "test:phase3": "node tests/phase3-isolation.test.mjs",
     "account:approve": "node scripts/approve-account.mjs"
   },
   "dependencies": {
-    "better-auth": "^1.7.4",
+    "better-auth": "^1.7.7",
     "exceljs": "^4.4.0",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
@@ -21,11 +21,11 @@
     "jszip": "^3.10.2",
     "lucide-react": "latest",
     "mongodb": "^7.6.0",
-    "next": "16.3.8",
+    "next": "^16.5.0",
     "react": "latest",
     "react-dom": "latest",
     "server-only": "^0.0.1",
-    "zod": "^4.6.2"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "latest",

@@ -29,19 +29,27 @@ export async function GET(request: Request) {
 
     const [invoiceFacetRows, accountRows, serviceFacetRows, products, stock,
       movementFacetRows, supplierDueRows, receivableRows, payableRows] = await Promise.all([
-      col(db, 'invoices').aggregate([
-        {$match: {tenantId, status: 'Issued'}},
-        {$facet: {
-          today: [{$match: {invoiceDate: today}}, {$group: {_id: null, totalPaise: {$sum: '$totalPaise'}, count: {$sum: 1}}}],
-          recent: [{$sort: {invoiceDate: -1, createdAt: -1, _id: -1}}, {$limit: 5}, {$project: {
+      // Each scope can use its own index match instead of feeding all issued
+      // invoices through a facet before applying dates and outstanding balance.
+      Promise.all([
+        col(db, 'invoices').aggregate([
+          {$match: {tenantId, status: 'Issued', invoiceDate: today}},
+          {$group: {_id: null, totalPaise: {$sum: '$totalPaise'}, count: {$sum: 1}}},
+        ]).toArray(),
+        col(db, 'invoices').find({tenantId, status: 'Issued'}, {projection: {
             _id: 1, invoiceNumber: 1, customerId: 1, customerSnapshot: 1, businessCategory: 1,
             totalPaise: 1, duePaise: 1, paymentStatus: 1,
-          }}],
-          trend: [{$match: {invoiceDate: {$gte: start, $lte: today}}},
-            {$group: {_id: '$invoiceDate', salesPaise: {$sum: '$totalPaise'}, count: {$sum: 1}}}, {$sort: {_id: 1}}],
-          dues: [{$match: {duePaise: {$gt: 0}}}, {$group: {_id: null, totalDue: {$sum: '$duePaise'}}}],
-        }},
-      ]).toArray(),
+          }}).sort({invoiceDate: -1, createdAt: -1, _id: -1}).limit(5).toArray(),
+        col(db, 'invoices').aggregate([
+          {$match: {tenantId, status: 'Issued', invoiceDate: {$gte: start, $lte: today}}},
+          {$group: {_id: '$invoiceDate', salesPaise: {$sum: '$totalPaise'}, count: {$sum: 1}}},
+          {$sort: {_id: 1}},
+        ]).toArray(),
+        col(db, 'invoices').aggregate([
+          {$match: {tenantId, status: 'Issued', duePaise: {$gt: 0}}},
+          {$group: {_id: null, totalDue: {$sum: '$duePaise'}}},
+        ]).toArray(),
+      ]).then(([today, recent, trend, dues]) => [{today, recent, trend, dues}]),
       col(db, 'tenantAccountBalances').find(
         {tenantId, account: {$in: ['Cash', 'Bank']}},
         {projection: {account: 1, balancePaise: 1}}

@@ -8,6 +8,7 @@ import {Customer, Supplier, uid, money, roundedTotal, balance, dateLabel} from '
 import {PageHead, Card, SearchBox, Btn, Modal, Field, Empty, Badge} from './ui';
 import {mapCustomerFromApi, mapSupplierFromApi} from '@/lib/mappers';
 import {whatsappUrl} from '@/lib/whatsapp';
+import {LoadingSkeleton} from './loading-skeleton';
 
 export function PersonForm({
   supplier = false,
@@ -255,10 +256,13 @@ export function PersonForm({
 }
 
 export default function People({supplier = false, id}: {supplier?: boolean; id?: string}) {
-  const {state, isLive, fetchCustomersPage, fetchSuppliersPage, fetchCustomerProfileApi} = useStore();
+  const {state, isLive, companySession, fetchCustomersPage, fetchSuppliersPage, fetchCustomerProfileApi} = useStore();
+  const tenantKey = isLive ? companySession?.tenantId || 'loading-company' : 'demo';
+  const [loadedTenant, setLoadedTenant] = useState(tenantKey);
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState(false);
   const [type, setType] = useState('All');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [page, setPage] = useState(1);
   const [serverData, setServerData] = useState<{records: any[]; total: number; totalPages: number} | null>(null);
   const [supplierSummary, setSupplierSummary] = useState<any>(null);
@@ -274,17 +278,35 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
 
   const isDetailRoute = Boolean(id && id !== 'new');
 
+  useEffect(() => {
+    setServerData(null);
+    setSupplierSummary(null);
+    setSupplierSummaryError('');
+    setListError('');
+    setEdit(false);
+    setPage(1);
+    setLoadedTenant(tenantKey);
+  }, [tenantKey]);
+
   // Reset detail state whenever id OR supplier section changes
   useEffect(() => {
     setDetailRecord(null);
     setDetailLoading(false);
     setCustomerProfile(null);
     setCustomerProfileError('');
-  }, [id, supplier]);
+  }, [id, supplier, tenantKey]);
 
   useEffect(() => {
     setPage(1);
-  }, [q, type, supplier]);
+  }, [type, supplier]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setPage(1);
+      setDebouncedQuery(q.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [q]);
 
   useEffect(() => {
     if (!isLive || !supplier || isDetailRoute) return;
@@ -300,7 +322,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
         if (active) setSupplierSummaryError(error instanceof Error ? error.message : 'Could not load supplier overview.');
       });
     return () => { active = false; };
-  }, [isLive, supplier, isDetailRoute, refreshIndex]);
+  }, [isLive, supplier, isDetailRoute, refreshIndex, tenantKey]);
 
   useEffect(() => {
     if (isLive && !isDetailRoute) {
@@ -311,7 +333,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
       fetchFn({
         page,
         limit: 10,
-        q: q.trim() || undefined,
+        q: debouncedQuery || undefined,
         ...(supplier || type === 'All' ? {} : {type}),
       })
         .then((res) => {
@@ -329,10 +351,11 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
           if (active) setListLoading(false);
         });
       return () => {
+        // Let the read settle and ignore it after a filter or company change.
         active = false;
       };
     }
-  }, [isLive, supplier, page, q, type, isDetailRoute, refreshIndex, fetchCustomersPage, fetchSuppliersPage]);
+  }, [isLive, supplier, page, debouncedQuery, type, isDetailRoute, refreshIndex, fetchCustomersPage, fetchSuppliersPage, tenantKey]);
 
   useEffect(() => {
     if (!isLive || !isDetailRoute || !id) return;
@@ -355,7 +378,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
     return () => {
       active = false;
     };
-  }, [isLive, id, supplier, isDetailRoute, refreshIndex]);
+  }, [isLive, id, supplier, isDetailRoute, refreshIndex, tenantKey]);
 
   useEffect(() => {
     if (!isLive || !isDetailRoute || !id || supplier) return;
@@ -376,7 +399,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
     return () => {
       active = false;
     };
-  }, [isLive, id, supplier, isDetailRoute, refreshIndex, fetchCustomerProfileApi]);
+  }, [isLive, id, supplier, isDetailRoute, refreshIndex, fetchCustomerProfileApi, tenantKey]);
 
   const collection = isLive ? (serverData?.records || []) : (supplier ? state.suppliers : state.customers);
   const person = isDetailRoute
@@ -384,7 +407,8 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
     : null;
   const path = supplier ? '/suppliers' : '/customers';
 
-  if (isDetailRoute && isLive && detailLoading) return <Empty title="Loading record…" />;
+  if (loadedTenant !== tenantKey) return <LoadingSkeleton label="Loading company records…" />;
+  if (isDetailRoute && isLive && detailLoading) return <LoadingSkeleton label="Loading record…" />;
   if (isDetailRoute && !person) {
     return (
       <Empty
@@ -463,7 +487,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
                 }
               >
                 {isLive && !supplier && customerProfileLoading ? (
-                  <Empty title="Loading invoices…" text="Loading this customer’s live invoice history." />
+                  <LoadingSkeleton label="Loading invoices…" compact />
                 ) : isLive && !supplier && customerProfileError ? (
                   <Empty title="Could not load invoices" text={customerProfileError} action={<Btn secondary onClick={() => setRefreshIndex((n) => n + 1)}>Retry</Btn>} />
                 ) : bills.length ? (
@@ -733,9 +757,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
           </div>
 
           {listLoading && !serverData ? (
-            <div className="table-wrap" style={{padding: '32px', textAlign: 'center'}}>
-              <span className="muted">Loading records…</span>
-            </div>
+            <LoadingSkeleton label="Loading records…" compact />
           ) : listError ? (
             <div className="table-wrap" style={{padding: '32px', textAlign: 'center'}}>
               <p className="error" style={{marginBottom: 12}}>{listError}</p>

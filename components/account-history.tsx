@@ -1,10 +1,11 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 
 import {useState, useEffect, useRef} from 'react';
 import Link from 'next/link';
 import {Download, Printer, Plus, AlertCircle, ArrowUpRight} from 'lucide-react';
 import {useStore} from './store';
-import {money, roundedTotal, credits, dateLabel, TODAY} from '@/lib/domain';
+import {money, roundedTotal, credits, dateLabel} from '@/lib/domain';
 import {purchaseLineBalances} from '@/lib/settlement';
 import SupplierSettlement from './supplier-settlement';
 import SupplierReturnForm from './supplier-return-form';
@@ -84,7 +85,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
   const [refundAccount, setRefundAccount] = useState<'Cash' | 'Bank'>('Bank');
   const [refundAmount, setRefundAmount] = useState('');
   const [refundRef, setRefundRef] = useState('');
-  const [refundDate, setRefundDate] = useState(TODAY);
+  const [refundDate, setRefundDate] = useState(businessDate());
   const [refundBusy, setRefundBusy] = useState(false);
 
   // Standalone Credit Note Modal State
@@ -94,7 +95,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
   const [cnNumber, setCnNumber] = useState('');
   const [cnAmount, setCnAmount] = useState('');
   const [cnGstRate, setCnGstRate] = useState('18');
-  const [cnDate, setCnDate] = useState(TODAY);
+  const [cnDate, setCnDate] = useState(businessDate());
   const [cnAllocate, setCnAllocate] = useState(false);
   const [cnBusy, setCnBusy] = useState(false);
 
@@ -102,7 +103,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
   const [acceptCnModal, setAcceptCnModal] = useState<{open: boolean; returnDoc: any | null}>({open: false, returnDoc: null});
   const [acceptCnNumber, setAcceptCnNumber] = useState('');
   const [acceptCnAmount, setAcceptCnAmount] = useState('');
-  const [acceptCnDate, setAcceptCnDate] = useState(TODAY);
+  const [acceptCnDate, setAcceptCnDate] = useState(businessDate());
   const [acceptCnBusy, setAcceptCnBusy] = useState(false);
   const acceptAttempt = useRef<{fingerprint: string; key: string} | null>(null);
   const acceptSubmitting = useRef(false);
@@ -355,8 +356,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
           purchaseLineId: target.payableType === 'PurchaseLine' ? target.purchaseLineId : undefined,
           amountPaise: Math.round(amt * 100),
         }],
-        effectiveDate: TODAY,
-        idempotencyKey: `advance-allocation-${allocateModal.advance._id || allocateModal.advance.id}-${target.id}-${Math.round(amt * 100)}`,
+        effectiveDate: businessDate(),idempotencyKey: `advance-allocation-${allocateModal.advance._id || allocateModal.advance.id}-${target.id}-${Math.round(amt * 100)}`,
       });
       if (res.success) {
         notify('Advance allocated to purchase bill.');
@@ -383,8 +383,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
         advanceId: refundModal.advance._id || refundModal.advance.id,
         amountPaise: Math.round(amt * 100),
         account: refundAccount,
-        date: refundDate || TODAY,
-        reference: refundRef.trim(),
+        date: refundDate || businessDate(),reference: refundRef.trim(),
         idempotencyKey: `rfd-${refundModal.advance._id || refundModal.advance.id}-${Date.now()}`,
       });
       if (res.success) {
@@ -417,8 +416,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
         supplierId: id,
         supplierCreditNoteNumber: cnNumber.trim() || undefined,
         reason: cnReason,
-        date: cnDate || TODAY,
-        taxMode: 'Intra-state',
+        date: cnDate || businessDate(),taxMode: 'Intra-state',
         lines: [{
           description: cnDescription.trim() || 'Supplier Credit Note',
           taxableBasePaise,
@@ -456,8 +454,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
       const returnId = acceptCnModal.returnDoc._id || acceptCnModal.returnDoc.id;
       const payload = {
         supplierCreditNoteNumber: acceptCnNumber.trim() || undefined,
-        date: acceptCnDate || TODAY,
-        acceptedCreditPaise: Math.round(amt * 100),
+        date: acceptCnDate || businessDate(),acceptedCreditPaise: Math.round(amt * 100),
         allocateToBillDue: true,
       };
       const fingerprint = JSON.stringify({returnId, ...payload});
@@ -833,7 +830,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
             <Field label="Date to">
               <input
                 type="date"
-                max={TODAY}
+                max={businessDate()}
                 value={statementDateTo}
                 onChange={(e) => {
                   setStatementDateTo(e.target.value);
@@ -985,7 +982,7 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
                   return (
                     <tr key={adv._id || adv.id || adv.advanceNumber}>
                       <td><strong>{adv.advanceNumber || adv._id || adv.id}</strong><small>{adv.sourceType === 'CreditNoteExcess' ? 'Return / supplier credit' : adv.sourceType === 'PaymentOverpay' ? 'Extra payment' : adv.sourceType === 'ReversalCredit' ? 'Released payment' : 'Advance paid'}</small></td>
-                      <td>{dateLabel(String(adv.date || adv.effectiveDate || adv.createdAt || TODAY).slice(0, 10))}</td>
+                      <td>{dateLabel(String(adv.date || adv.effectiveDate || adv.createdAt || businessDate()).slice(0, 10))}</td>
                       <td>{money((adv.originalAmountPaise || 0) / 100)}</td>
                       <td>{money(((adv.allocatedPaise || 0) + (adv.refundedPaise || 0)) / 100)}</td>
                       <td>

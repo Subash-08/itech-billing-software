@@ -91,6 +91,9 @@ export type QuotationStatus = 'Draft' | 'Sent' | 'Accepted' | 'Rejected' | 'Conv
 
 export type SaleLineDocument = {
   invoiceLineDiscountPaise?: number;
+  itemDiscountPaise?: number;
+  invoiceDiscountPaise?: number;
+  invoiceDiscountBasePaise?: number;
   lineId: string;
   clientLineKey: string;
   lineType: 'Product' | 'Service' | 'Charge' | 'ConsumedPart';

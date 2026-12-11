@@ -1,11 +1,12 @@
+import {businessDate} from './business-date';
 import {calculateGst} from './gst';
 import type {Extensions} from './extensions';
-export const TODAY = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata'}).format(new Date());
+export const TODAY = businessDate();
 export const money = (n:number) => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(n);
 export const shortMoney = (n:number) => n >= 100000 ? `₹${(n/100000).toFixed(2)}L` : `₹${Math.round(n).toLocaleString('en-IN')}`;
 export const dateLabel = (d:string) => new Date(d+'T12:00:00').toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
 export type Customer = {id:string;name:string;phone:string;email:string;address:string;gst:string;type:string;notes:string;creditLimit?:number;paymentTerms?:number;status?:string;details?:Record<string,string>;outstandingDue?:number;invoiceCount?:number;lastActivityDate?:string};
-export type Product = {id:string;name:string;description?:string;category:string;brand:string;condition:'New'|'Used';model:string;hsn:string;cost:number;price:number;tax:number;stock:number;low:number;serials:string[];warranty:number;supplier:string;isSerialTracked?:boolean;status?:string};
+export type Product = {id:string;name:string;description?:string;category:string;brand:string;condition:'New'|'Used';model:string;hsn:string;cost:number;price:number;tax:number;stock:number;availableStock?:number;low:number;serials:string[];warranty:number;supplier:string;isSerialTracked?:boolean;status?:string};
 export type Supplier = {id:string;name:string;phone:string;email:string;address:string;gst:string;terms:number;status?:string};
 export type Line = {invoiceDiscountBps?:number;invoiceLineDiscountPaise?:number;productId:string;name:string;description?:string;qty:number;rate:number;discount:number;tax:number;serials:string[];hsn:string;warranty:number;warrantyPhotos?:string[];isSerialTracked?:boolean;discountType?:'Percentage'|'Amount';lineType?:'Product'|'Service'|'Charge'|'ConsumedPart';partId?:string;purchaseId?:string;taxTreatment?:'Taxable'|'Exempt'|'NonGST';priceEntryMode?:'Inclusive'|'Exclusive';clientLineKey?:string;invoiceLineId?:string;sac?:string;serviceId?:string;serviceJobId?:string;lotId?:string;directCost?:number;directCostConfirmed?:boolean;stockAllocations?:Array<{lotId:string;quantity:number;serials?:string[]}>};
 export type AddressSnapshot = {name:string;address:string;phone:string;state:string;stateCode?:string;postalCode:string};
@@ -35,13 +36,13 @@ export function invoiceDiscountSummary(bill: Bill) {
 export function totals(b:{roundOff?:number;lines:Line[];inclusive:boolean;taxMode?:'Intra-state'|'Inter-state'}){return b.lines.reduce((a,l)=>{const t=lineTotal(l,b.inclusive,b.taxMode);return {base:a.base+t.base,tax:a.tax+t.tax,total:a.total+t.total,cgst:a.cgst+t.cgst,sgst:a.sgst+t.sgst,igst:a.igst+t.igst};},{base:0,tax:0,total:b.roundOff || 0,cgst:0,sgst:0,igst:0});}
 export const roundedTotal=(b:{lines:Line[];inclusive:boolean;total?:number})=>typeof b.total==='number'?b.total:Math.round(totals(b).total*100)/100;
 export const uid=(prefix:string)=>`${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,5).toUpperCase()}`;
-export const activeReservation=(r:Reservation)=>r.status==='Active'&&r.expires>=TODAY;
+export const activeReservation=(r:Reservation)=>r.status==='Active'&&r.expires>=businessDate();
 export const reserved=(s:State,p:string)=>s.reservations.filter(r=>r.productId===p&&activeReservation(r)).reduce((a,r)=>a+r.qty,0);
 export const available=(s:State,p:Product)=>p.stock-reserved(s,p.id);
 export function paid(s:State,ref:string){const livePurchase=s.purchases.find(p=>p.id===ref&&typeof p.paid==='number');if(livePurchase)return livePurchase.paid||0;return s.payments.filter(p=>p.reference===ref&&['Customer payment','Supplier payment','Customer refund','Supplier refund'].includes(p.purpose)).reduce((a,p)=>a+(['Customer refund','Supplier refund'].includes(p.purpose)?-p.amount:p.amount),0);}
 export function credits(s:State,ref:string){return s.returns.filter(r=>r.reference===ref).reduce((a,r)=>a+r.amount,0);}
 export function balance(s:State,b:Bill|Purchase){if('dueAmount' in b&&typeof b.dueAmount==='number')return Math.max(0,b.dueAmount);return Math.max(0,Math.round((roundedTotal(b)-credits(s,b.id)-paid(s,b.id))*100)/100);}
 export const openingAccounts:Record<string,number>={'Cash':25000,'Bank account':240000};
-export function accountBalance(s:State,account:string,until=TODAY){return (openingAccounts[account]||0)+s.payments.filter(p=>p.date<=until).reduce((a,p)=>a+(p.account===account?(p.direction==='In'?p.amount:-p.amount):0)+(p.direction==='Transfer'&&p.toAccount===account?p.amount:0),0);}
+export function accountBalance(s:State,account:string,until=businessDate()){return (openingAccounts[account]||0)+s.payments.filter(p=>p.date<=until).reduce((a,p)=>a+(p.account===account?(p.direction==='In'?p.amount:-p.amount):0)+(p.direction==='Transfer'&&p.toAccount===account?p.amount:0),0);}
 
 

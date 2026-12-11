@@ -131,6 +131,9 @@
 }
 
 @media screen and (max-width: 560px) {
+  .app :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size: 16px; }
+  .app .btn { min-height: 40px; }
+  .app .table-wrap :is(input, select) { min-width: 76px; }
   .app .page-head .actions,
   .app .page-head .actions > div { min-width: 0; max-width: 100%; flex-wrap: wrap; }
   .app .notification-panel-modern {

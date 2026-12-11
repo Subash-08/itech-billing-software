@@ -1,8 +1,9 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 import {useState, useEffect, useCallback} from 'react';
 import Link from 'next/link';
 import {Upload, FileText, ArrowUpRight, Eye} from 'lucide-react';
-import {TODAY, uid, Attachment, Bill} from '@/lib/domain';
+import {uid, Attachment, Bill} from '@/lib/domain';
 import {uploadFile} from '@/lib/upload';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Field, Modal, SearchBox, Empty, Badge} from './ui';
@@ -14,7 +15,7 @@ export default function Library() {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<Attachment | null>(null);
   const [customerId, setCustomerId] = useState('');
-  const [date, setDate] = useState(TODAY);
+  const [date, setDate] = useState(businessDate());
   const [file, setFile] = useState<File | null>(null);
   const [note, setNote] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -259,7 +260,7 @@ export default function Library() {
                 <input
                   required
                   type="date"
-                  max={TODAY}
+                  max={businessDate()}
                   value={date}
                   onChange={(e) => setDate(e.target.value)}
                 />

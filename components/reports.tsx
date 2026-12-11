@@ -1,9 +1,12 @@
 'use client';
 import ExportButtons from './export-buttons';
-import {useState, useEffect, useCallback} from 'react';
+import ReportPartyFilter from './report-party-filter';
+import {LoadingSkeleton} from './loading-skeleton';
+import {businessDate} from '@/lib/business-date';
+import {useState, useEffect, useCallback, useRef} from 'react';
 import Link from 'next/link';
 import {Download, Printer, ArrowUpRight, BarChart3, LockKeyhole} from 'lucide-react';
-import {TODAY, money, roundedTotal, balance, available, credits, paid, totals} from '@/lib/domain';
+import {money, roundedTotal, balance, available, credits, paid, totals} from '@/lib/domain';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, Empty, csvDownload} from './ui';
 import {PrintDialog} from './templates';
@@ -26,6 +29,9 @@ const reportNames = [
 
 export default function Reports() {
   const {state, role, notify, isLive} = useStore();
+  const TODAY = businessDate();
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
   const [customer, setCustomer] = useState('All customers');
   const [supplier, setSupplier] = useState('All suppliers');
   const [paymentStatus, setPaymentStatus] = useState('All payments');
@@ -43,6 +49,11 @@ export default function Reports() {
   const [serverReport, setServerReport] = useState<{headers: string[]; rows: (string | number)[][]} | null>(null);
   const [loading, setLoading] = useState(false);
   const [reportError, setReportError] = useState('');
+  const [tablePage, setTablePage] = useState(1);
+
+  useEffect(() => {
+    setTablePage(1);
+  }, [report, from, to, customer, supplier, paymentStatus, category]);
 
   useEffect(() => {
     if (!isLive) return;
@@ -51,7 +62,6 @@ export default function Reports() {
 
     let active = true;
     setLoading(true);
-    setServerReport(null);
     setReportError('');
     const p = new URLSearchParams({
       report,
@@ -76,7 +86,7 @@ export default function Reports() {
       })
       .catch((err) => {
         if (active) {
-          notify(err.message);
+          notifyRef.current(err.message);
           setReportError(err.message);
           setServerReport(null);
         }
@@ -88,7 +98,7 @@ export default function Reports() {
     return () => {
       active = false;
     };
-  }, [isLive, report, from, to, customer, supplier, paymentStatus, category, role, notify]);
+  }, [isLive, report, from, to, customer, supplier, paymentStatus, category, role]);
 
   useEffect(() => {
     if (!isLive || report !== 'Invoice exports') return;
@@ -287,6 +297,9 @@ export default function Reports() {
   ]);
   const headers = report === 'Invoice exports' ? invoiceExportHeaders : isLive ? (serverReport?.headers || []) : demoHeaders;
   const rows = report === 'Invoice exports' ? invoiceExportRows : isLive ? (serverReport?.rows || []) : demoRows;
+  const tablePages = Math.max(1, Math.ceil(rows.length / 50));
+  const currentTablePage = Math.min(tablePage, tablePages);
+  const visibleRows = rows.slice((currentTablePage - 1) * 50, currentTablePage * 50);
   // Summaries use the very same filtered rows as the table and exports.
   const summaryColumns: Record<string, number[]> = {
     Sales: [4,5,6,7,8], Purchases: [4,5,6,7], 'Tax summary': [3,4,5,6,7],
@@ -347,7 +360,7 @@ export default function Reports() {
             headers={headers}
             rows={rows}
             description={`${from} to ${to} / ${customer} / ${supplier} / ${paymentStatus}`}
-            disabled={restricted}
+            disabled={restricted || loading || invoiceExportLoading || Boolean(reportError)}
           />
         }
       />
@@ -370,7 +383,7 @@ export default function Reports() {
         </aside>
 
         <div className="stack">
-          {loading && <div className="notice" role="status">Loading live report…</div>}
+          {loading && rows.length > 0 && <div className="notice" role="status">Updating report…</div>}
           {reportError && <div className="notice" role="alert">{reportError} Change a filter to retry. No demo data is shown.</div>}
           {report !== 'Invoice exports' && !loading && !reportError && (report !== 'Profit' || role === 'Owner') && <div className="stats-grid">
             <Card title="Matching records"><div className="body-pad"><h2>{rows.length}</h2><small>Current filters</small></div></Card>
@@ -410,38 +423,13 @@ export default function Reports() {
               </Field>
 
               {['Sales', 'Services', 'Profit', 'Invoice exports', 'Tax summary', 'Customer dues'].includes(report) && (
-                <Field label="Customer">
-                  <select
-                    value={customer}
-                    onChange={(e) => {
-                      setCustomer(e.target.value);
-                      setSelected([]);
-                    }}
-                  >
-                    <option>All customers</option>
-                    {state.customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                <ReportPartyFilter kind="customers" value={customer} live={isLive}
+                  initial={state.customers} onChange={value => {setCustomer(value); setSelected([]);}}/>
               )}
 
               {['Purchases', 'Supplier dues'].includes(report) && (
-                <Field label="Supplier">
-                  <select
-                    value={supplier}
-                    onChange={(e) => setSupplier(e.target.value)}
-                  >
-                    <option>All suppliers</option>
-                    {state.suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                <ReportPartyFilter kind="suppliers" value={supplier} live={isLive}
+                  initial={state.suppliers} onChange={setSupplier}/>
               )}
 
               {['Sales', 'Purchases', 'Invoice exports'].includes(report) && (
@@ -529,8 +517,11 @@ export default function Reports() {
                         {busy ? 'Preparing ZIP…' : 'Download invoice ZIP'}
                       </Btn>
                       <Btn
-                        disabled={!selected.length}
-                        onClick={() => setBatch(true)}
+                        disabled={invoiceExportLoading || !selected.length}
+                        onClick={() => {
+                          if (isLive) setLiveBatchBills(invoiceExportBills.filter(bill => selected.includes(bill.id)));
+                          setBatch(true);
+                        }}
                       >
                         Preview {selected.length} selected invoice(s)
                       </Btn>
@@ -570,7 +561,7 @@ export default function Reports() {
                                 </Link>
                               </td>
                               <td>
-                                {state.customers.find((c) => c.id === b.customerId)?.name}
+                                {state.customers.find((c) => c.id === b.customerId)?.name || b.customerSnapshot?.name || 'Customer'}
                               </td>
                               <td>
                                 {b.lines.some((l: any) => l.taxTreatment === 'Taxable' && l.tax > 0)
@@ -598,7 +589,7 @@ export default function Reports() {
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.map((r, i) => (
+                        {visibleRows.map((r, i) => (
                           <tr key={i}>
                             {r.map((v, n) => (
                               <td key={n}>
@@ -617,11 +608,7 @@ export default function Reports() {
                   </div>
                 )}
 
-                {(loading || invoiceExportLoading) && (
-                  <div style={{padding: '16px', textAlign: 'center'}} className="muted">
-                    Loading authoritative report…
-                  </div>
-                )}
+                {(loading || invoiceExportLoading) && !rows.length && <LoadingSkeleton compact label="Loading report…"/>}
                 {!loading && !invoiceExportLoading && (report === 'Invoice exports' ? !invoiceExportBills.length : !rows.length) && (
                   <Empty
                     title="No records in this selection"
@@ -630,6 +617,11 @@ export default function Reports() {
                 )}
                 <div className="table-footer">
                   {report === 'Invoice exports' ? invoiceExportBills.length : rows.length} records · {isLive ? 'Live company data' : 'Based on current demo workspace'}
+                  {report !== 'Invoice exports' && tablePages > 1 && <div className="actions">
+                    <Btn secondary disabled={currentTablePage <= 1} onClick={() => setTablePage(currentTablePage - 1)}>Previous</Btn>
+                    <span>Page {currentTablePage} of {tablePages}</span>
+                    <Btn secondary disabled={currentTablePage >= tablePages} onClick={() => setTablePage(currentTablePage + 1)}>Next</Btn>
+                  </div>}
                 </div>
               </>
             )}

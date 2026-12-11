@@ -1,4 +1,5 @@
-import { Customer, Supplier, Product, Enquiry, TODAY } from './domain';
+import {businessDate} from './business-date';
+import { Customer, Supplier, Product, Enquiry } from './domain';
 import { ServiceItem, InvoiceTemplate } from './extensions';
 
 /**
@@ -54,6 +55,7 @@ export function mapProductFromApi(doc: any): Product {
     price: (doc.sellingPricePaise || 0) / 100,
     tax: taxBasisPoints / 100,
     stock: typeof doc.stock === 'number' ? doc.stock : 0,
+    availableStock: typeof doc.availableStock === 'number' ? doc.availableStock : undefined,
     low: doc.low !== undefined && doc.low !== null ? doc.low : 2,
     serials: Array.isArray(doc.serials) ? doc.serials : [],
     warranty: doc.warranty !== undefined && doc.warranty !== null ? doc.warranty : 12,
@@ -485,13 +487,13 @@ export function mapEnquiryFromApi(doc: any): Enquiry {
   return {
     id: doc._id || doc.id,
     customerId: doc.customerId || '',
-    date: doc.date || (doc.createdAt ? new Date(doc.createdAt).toISOString().slice(0, 10) : TODAY),
+    date: doc.date || (doc.createdAt ? new Date(doc.createdAt).toISOString().slice(0, 10) : businessDate()),
     source: doc.source || '',
     category: doc.category || 'New laptop',
     requirement: doc.requirement || '',
     budget: typeof doc.budgetPaise === 'number' ? doc.budgetPaise / 100 : (doc.budget || 0),
     status: doc.status || 'Open',
-    followUp: doc.followUpDate || doc.followUp || TODAY,
+    followUp: doc.followUpDate || doc.followUp || businessDate(),
     notes: doc.notes || '',
   };
 }

@@ -1,6 +1,7 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 import {useState, useEffect} from 'react';
-import {TODAY, uid, money} from '@/lib/domain';
+import {uid, money} from '@/lib/domain';
 import {useStore} from './store';
 import {Modal, Btn, Field, Badge} from './ui';
 
@@ -20,7 +21,7 @@ export default function CustomerSettlement({
   const [splitPayment, setSplitPayment] = useState(false);
   const [cashPart, setCashPart] = useState('');
   const [bankPart, setBankPart] = useState('');
-  const [date, setDate] = useState(TODAY);
+  const [date, setDate] = useState(businessDate());
   const [note, setNote] = useState('');
   const [excessAsAdvance, setExcessAsAdvance] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -299,7 +300,7 @@ export default function CustomerSettlement({
 
           <div className="grid-2">
             <Field label="Receipt Date">
-              <input required type="date" max={TODAY} value={date} onChange={e => setDate(e.target.value)} />
+              <input required type="date" max={businessDate()} value={date} onChange={e => setDate(e.target.value)} />
             </Field>
             <Field label="Split across Cash & Bank?">
               <div style={{marginTop: '0.5rem'}}>

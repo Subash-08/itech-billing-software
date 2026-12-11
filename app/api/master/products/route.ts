@@ -14,6 +14,7 @@ export async function GET(request: Request) {
       q: url.searchParams.get('q') || '',
       category: url.searchParams.get('category') || undefined,
       status: url.searchParams.get('status') || 'Active',
+      stock: url.searchParams.get('stock') || undefined,
     });
     return listProducts(identity, query);
   });

@@ -3,7 +3,7 @@ import {useState, useEffect} from 'react';
 import {useSearchParams} from 'next/navigation';
 import {MessageCircle, Copy, Eye, ExternalLink, Send} from 'lucide-react';
 import {useStore} from './store';
-import {money, balance, TODAY} from '@/lib/domain';
+import {money, balance} from '@/lib/domain';
 import {PageHead, Card, Btn, Field, Modal, Badge} from './ui';
 import {whatsappUrl} from '@/lib/whatsapp';
 

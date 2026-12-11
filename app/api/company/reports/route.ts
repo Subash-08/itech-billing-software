@@ -4,6 +4,7 @@ import {col} from '@/server/purchase-service';
 import {todayInKolkata} from '@/server/purchase-schema';
 import {isValidCalendarDate} from '@/server/master-schema';
 import {signedAccountMovementPaise} from '@/server/account-initialization';
+import {invoiceReportFilter} from '@/lib/report-filters';
 
 export const runtime = 'nodejs';
 
@@ -32,26 +33,18 @@ export async function GET(request: Request) {
     switch (reportType) {
       case 'Tax summary':
       case 'Sales': {
-        const query: Record<string, any> = {
-          tenantId,
-          status: 'Issued',
-          invoiceDate: {$gte: from, $lte: to},
-        };
-        if (customerId && customerId !== 'All customers') query.customerId = customerId;
-        if (paymentStatus === 'Paid') query.duePaise = 0;
-        if (paymentStatus === 'Unpaid / partial') query.duePaise = {$gt: 0};
-        if (category && category !== 'All categories') {
-          if (category === 'Tax invoices') query['lines.taxBasisPoints'] = {$gt: 0};
-          else if (category === 'Non-GST invoices') query.lines = {$not: {$elemMatch: {taxTreatment: {$ne: 'NonGST'}}}};
-          else if (category === 'New goods') query.businessCategory = 'NewGoods';
-          else if (category === 'Used goods') query.businessCategory = 'UsedGoods';
-          else if (category === 'Service') query.businessCategory = 'Service';
-        }
+        const query = {...invoiceReportFilter({tenantId, customerId, category, paymentStatus}),
+          invoiceDate: {$gte: from, $lte: to}};
 
-        const [invoices, customers] = await Promise.all([
-          col(db, 'invoices').find(query).sort({invoiceDate: -1}).toArray(),
-          col(db, 'customers').find({tenantId}).toArray(),
-        ]);
+        const invoices = await col(db, 'invoices').find(query, {projection: {
+          invoiceNumber: 1, invoiceDate: 1, customerId: 1, customerSnapshot: 1, businessCategory: 1,
+          totalPaise: 1, creditedReturnPaise: 1, allocatedPaidPaise: 1, allocatedReceiptPaise: 1,
+          allocatedAdvancePaise: 1, duePaise: 1, taxMode: 1,
+          ...(reportType === 'Tax summary' ? {lines: 1} : {}),
+        }}).sort({invoiceDate: -1}).toArray();
+        const customers = reportType === 'Tax summary' ? [] : await col(db, 'customers').find({
+          tenantId, _id: {$in: [...new Set(invoices.map(invoice => invoice.customerId))]},
+        }, {projection: {name: 1}}).toArray();
         const custMap = new Map(customers.map((c) => [c._id, c.name]));
 
         if (reportType === 'Tax summary') {
@@ -88,7 +81,7 @@ export async function GET(request: Request) {
           return [
             b.invoiceNumber || b._id,
             b.invoiceDate,
-            custMap.get(b.customerId) || 'Customer',
+            custMap.get(b.customerId) || b.customerSnapshot?.name || 'Customer',
             b.businessCategory || 'Sale',
             total,
             returnCredits,
@@ -113,16 +106,19 @@ export async function GET(request: Request) {
         if (paymentStatus === 'Paid') query.duePaise = 0;
         if (paymentStatus === 'Unpaid / partial') query.duePaise = {$gt: 0};
 
-        const [purchases, suppliers] = await Promise.all([
-          col(db, 'purchases').find(query).sort({orderDate: -1}).toArray(),
-          col(db, 'suppliers').find({tenantId}).toArray(),
-        ]);
+        const purchases = await col(db, 'purchases').find(query, {projection: {
+          purchaseNumber: 1, orderDate: 1, supplierId: 1, supplierSnapshot: 1, receiptStatus: 1,
+          totalPaise: 1, creditedLiabilityPaise: 1, allocatedPaidPaise: 1, duePaise: 1,
+        }}).sort({orderDate: -1}).toArray();
+        const suppliers = await col(db, 'suppliers').find({
+          tenantId, _id: {$in: [...new Set(purchases.map(purchase => purchase.supplierId))]},
+        }, {projection: {name: 1}}).toArray();
         const suppMap = new Map(suppliers.map((s) => [s._id, s.name]));
 
         const rows = purchases.map((p) => [
           p.purchaseNumber || p._id,
           p.orderDate,
-          suppMap.get(p.supplierId) || 'Supplier',
+          suppMap.get(p.supplierId) || p.supplierSnapshot?.name || 'Supplier',
           p.receiptStatus || 'Received',
           (p.totalPaise || 0) / 100,
           (p.creditedLiabilityPaise || 0) / 100,
@@ -136,7 +132,9 @@ export async function GET(request: Request) {
       }
 
       case 'Inventory': {
-        const products = await col(db, 'products').find({tenantId, status: 'Active'}).sort({name: 1}).toArray();
+        const products = await col(db, 'products').find({tenantId, status: 'Active'}, {
+          projection: {name: 1, category: 1, sellingPricePaise: 1},
+        }).sort({name: 1}).toArray();
         const buckets = await col(db, 'stockLots').aggregate([
           {$match: {tenantId}}, {$group: {_id: '$productId',
             sellable: {$sum: '$quantitySellable'}, reserved: {$sum: '$quantityReserved'}, defective: {$sum: '$quantityDefective'}}}
@@ -187,7 +185,7 @@ export async function GET(request: Request) {
 
         const [invoices, customers] = await Promise.all([
           col(db, 'invoices').find(query).sort({dueDate: 1}).toArray(),
-          col(db, 'customers').find({tenantId}).toArray(),
+          col(db, 'customers').find({tenantId}, {projection: {name: 1}}).toArray(),
         ]);
         const custMap = new Map(customers.map((c) => [c._id, c.name]));
 
@@ -219,7 +217,7 @@ export async function GET(request: Request) {
 
         const [purchases, suppliers] = await Promise.all([
           col(db, 'purchases').find(query).sort({dueDate: 1}).toArray(),
-          col(db, 'suppliers').find({tenantId}).toArray(),
+          col(db, 'suppliers').find({tenantId}, {projection: {name: 1}}).toArray(),
         ]);
         const suppMap = new Map(suppliers.map((s) => [s._id, s.name]));
 
@@ -250,7 +248,10 @@ export async function GET(request: Request) {
         };
         if (customerId && customerId !== 'All customers') query.customerId = customerId;
 
-        const jobs = await col(db, 'serviceJobs').find(query).sort({createdAt: -1}).toArray();
+        const jobs = await col(db, 'serviceJobs').find(query, {projection: {
+          jobNumber: 1, customerSnapshot: 1, 'device.brand': 1, 'device.model': 1, status: 1,
+          'estimate.estimatedCostPaise': 1, finalAmountPaise: 1,
+        }}).sort({createdAt: -1}).toArray();
         const rows = jobs.map((j) => [
           j.jobNumber || j._id,
           j.customerSnapshot?.name || 'Customer',
@@ -304,14 +305,39 @@ export async function GET(request: Request) {
       }
 
       case 'Profit': {
+        const invoiceFilter = invoiceReportFilter({tenantId, customerId, category});
+        const restrictOriginal = (customerId && customerId !== 'All customers') ||
+          (category && category !== 'All categories');
+        const adjustmentPipeline: Record<string, any>[] = [
+          {$match: {tenantId, date: {$gte: from, $lte: to}}},
+        ];
+        if (restrictOriginal) {
+          adjustmentPipeline.push(
+            {$lookup: {
+              from: 'invoices',
+              let: {originalId: {$ifNull: ['$originalDocumentId', '$invoiceId']}},
+              pipeline: [
+                {$match: {...invoiceFilter, $expr: {$eq: ['$_id', '$$originalId']}}},
+                {$project: {_id: 1}},
+              ],
+              as: 'matchingInvoice',
+            }},
+            {$match: {'matchingInvoice.0': {$exists: true}}},
+          );
+        }
+        adjustmentPipeline.push(
+          {$sort: {date: -1, _id: -1}},
+          {$project: {date: 1, signedAdjustmentPaise: 1}},
+        );
         const [invoices, adjustments] = await Promise.all([
           col(db, 'invoices')
-            .find({tenantId, status: 'Issued', invoiceDate: {$gte: from, $lte: to}})
+            .find({...invoiceFilter, invoiceDate: {$gte: from, $lte: to}}, {projection: {
+              invoiceNumber: 1, invoiceDate: 1, businessCategory: 1, manualProfitPaise: 1, calculatedProfitPaise: 1,
+            }})
             .sort({invoiceDate: -1})
             .toArray(),
           col(db, 'manualProfitAdjustments')
-            .find({tenantId, date: {$gte: from, $lte: to}})
-            .sort({date: -1})
+            .aggregate(adjustmentPipeline)
             .toArray(),
         ]);
 

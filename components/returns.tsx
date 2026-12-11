@@ -1,10 +1,11 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 
 import {useState, useEffect} from 'react';
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
 import {RotateCcw} from 'lucide-react';
-import {ReturnRecord, TODAY, uid, money, roundedTotal, balance, paid, credits} from '@/lib/domain';
+import {ReturnRecord, uid, money, roundedTotal, balance, paid, credits} from '@/lib/domain';
 import {processReturn, addPayment} from '@/lib/operations';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, Badge, Empty, SearchBox, csvDownload} from './ui';
@@ -74,8 +75,7 @@ export default function Returns() {
       id: uid(returnType === 'Customer' ? 'CN' : 'SRET'),
       type: returnType,
       reference,
-      date: TODAY,
-      invoiceLineId: '',
+      date: businessDate(),invoiceLineId: '',
       productId: '',
       qty: 1,
       serials: [] as string[],
@@ -252,7 +252,7 @@ export default function Returns() {
             invoiceLineId: form.invoiceLineId,
             quantity: form.qty,
             serials: form.serials || [],
-            date: form.date || TODAY,
+            date: form.date || businessDate(),
             reason: form.reason.trim(),
             stockDisposition,
             settlement: settlementMode,
@@ -832,7 +832,7 @@ export default function Returns() {
                   run((s) => {
                     const next = addPayment(s, {
                       id: uid('PAY'),
-                      date: TODAY,
+                      date: businessDate(),
                       direction: r.type === 'Customer' ? 'Out' : 'In',
                       account,
                       amount,

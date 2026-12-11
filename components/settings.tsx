@@ -1,5 +1,7 @@
 'use client';
 import {useState, useEffect, useCallback} from 'react';
+import {useSearchParams} from 'next/navigation';
+import OpeningSpreadsheet, {type OpeningPreviewRow} from './opening-spreadsheet';
 import {
   Save,
   Download,
@@ -70,7 +72,10 @@ export default function Settings() {
     fetchProductsPage,
   } = useStore();
 
-  const [tab, setTab] = useState('Shop details');
+  const searchParams = useSearchParams();
+  const opensSetup = searchParams.get('tab') === 'opening';
+  const [tab, setTab] = useState(opensSetup ? 'Opening setup' : 'Shop details');
+  const [openingImport, setOpeningImport] = useState<'stock' | 'payables' | null>(null);
   const [f, setF] = useState({...state.settings});
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [reset, setReset] = useState(false);
@@ -96,6 +101,7 @@ export default function Settings() {
   const [openingCustomers, setOpeningCustomers] = useState(state.customers);
   const [openingSuppliers, setOpeningSuppliers] = useState(state.suppliers);
   const [openingProducts, setOpeningProducts] = useState(state.products);
+  const [importedNames, setImportedNames] = useState<Record<string, string>>({});
   const [storageInfo, setStorageInfo] = useState<any>(null);
   const [customCloudName, setCustomCloudName] = useState('');
   const [customApiKey, setCustomApiKey] = useState('');
@@ -246,6 +252,18 @@ export default function Settings() {
   }, [state.settings]);
 
   useEffect(() => {
+    if (opensSetup) setTab('Opening setup');
+  }, [opensSetup]);
+
+  useEffect(() => {
+    if (tab !== 'Opening setup') return;
+    const section = window.location.hash.slice(1);
+    if (section === 'opening-stock' || section === 'opening-payables') {
+      document.getElementById(section)?.scrollIntoView({block: 'start'});
+    }
+  }, [tab]);
+
+  useEffect(() => {
     if (openingStatus) {
       if (openingStatus.cutoffDate) setCutoffDate(openingStatus.cutoffDate);
       setDraftVersion(openingStatus.draftVersion || 0);
@@ -348,6 +366,49 @@ export default function Settings() {
     ? lineTotal({qty: 1, rate: Number(product.cost) || 0, tax: Number(product.tax) || 0, discount: 0}, true).base
     : '';
   const netOpeningAssets = totalCash + totalBank + totalReceivables + totalStockValue - totalPayables;
+
+  function addOpeningRows(rows: OpeningPreviewRow[]) {
+    if (isFinalized) return 'Opening balances are finalized.';
+    const serialKeys = (text: string) => text.split(/[\n,]+/)
+      .map(value => value.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()).filter(Boolean);
+    const serials = new Set(draftStockLots.flatMap(lot => serialKeys(lot.serialsText || '')));
+    const lotKey = (lot: DraftStockRow) => JSON.stringify([
+      lot.productId, lot.receivedDate || cutoffDate, Number(lot.quantity), Number(lot.unitCostRupees),
+    ]);
+    const lots = new Set(draftStockLots.filter(lot => !lot.serialsText?.trim()).map(lotKey));
+    const billKey = (payable: DraftPayableRow) => JSON.stringify([payable.supplierId, payable.reference.trim().toLowerCase()]);
+    const bills = new Set(draftPayables.map(billKey));
+    const newLots: DraftStockRow[] = [];
+    const newPayables: DraftPayableRow[] = [];
+    const names: Record<string, string> = {};
+    for (const row of rows) {
+      if ('lot' in row) {
+        const lot = {
+          productId: row.lot.productId, receivedDate: row.lot.receivedDate, quantity: row.lot.qty,
+          unitCostRupees: row.lot.costPaise / 100, serialsText: row.lot.serials.join(', '),
+        };
+        const keys = serialKeys(lot.serialsText);
+        if (keys.some(key => serials.has(key))) return `Row ${row.rowNumber} repeats a serial already in Opening Setup.`;
+        const key = lotKey(lot);
+        if (!keys.length && lots.has(key)) return `Row ${row.rowNumber} repeats a stock lot. Combine matching quantities before importing.`;
+        if (!keys.length) lots.add(key);
+        keys.forEach(value => serials.add(value));
+        names[lot.productId] = row.name;
+        newLots.push(lot);
+      } else if ('payable' in row) {
+        const payable = {...row.payable, amountRupees: row.payable.amountPaise / 100};
+        const key = billKey(payable);
+        if (bills.has(key)) return `Row ${row.rowNumber} repeats a supplier bill already in Opening Setup.`;
+        bills.add(key);
+        names[payable.supplierId] = row.name;
+        newPayables.push(payable);
+      }
+    }
+    setImportedNames(previous => ({...previous, ...names}));
+    setDraftStockLots(previous => [...previous, ...newLots]);
+    setDraftPayables(previous => [...previous, ...newPayables]);
+    notify('Rows added to Opening Setup. Save draft to keep them.');
+  }
 
   function buildDraftPayload() {
     return {
@@ -773,12 +834,13 @@ export default function Settings() {
               </div>
 
               {/* 3. Supplier Payables */}
-              <div style={{marginTop: 20}}>
-                <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8}}>
+              <div id="opening-payables" style={{marginTop: 20, scrollMarginTop: 80}}>
+                <div className="actions" style={{marginBottom: 8}}>
                   <strong>
                     <Truck size={16} style={{display: 'inline', marginRight: 6, verticalAlign: 'text-bottom'}} />
                     Supplier Opening Payables ({draftPayables.length})
                   </strong>
+                  {isLive && !isFinalized && <Btn secondary onClick={() => setOpeningImport('payables')}><Upload size={14} /> Import Excel</Btn>}
                   {!isFinalized && (
                     <Btn
                       secondary
@@ -827,6 +889,8 @@ export default function Settings() {
                                     setDraftPayables(next);
                                   }}
                                 >
+                                  {!openingSuppliers.some(supplier => supplier.id === p.supplierId) && p.supplierId &&
+                                    <option value={p.supplierId}>{importedNames[p.supplierId] || p.supplierId}</option>}
                                   {openingSuppliers.map((s) => (
                                     <option key={s.id} value={s.id}>
                                       {s.name} ({s.phone || s.id})
@@ -924,12 +988,13 @@ export default function Settings() {
               </div>
 
               {/* 4. Opening Stock & Serials */}
-              <div style={{marginTop: 20}}>
-                <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8}}>
+              <div id="opening-stock" style={{marginTop: 20, scrollMarginTop: 80}}>
+                <div className="actions" style={{marginBottom: 8}}>
                   <strong>
                     <Package size={16} style={{display: 'inline', marginRight: 6, verticalAlign: 'text-bottom'}} />
                     Opening Inventory Lots & Serials ({draftStockLots.length})
                   </strong>
+                  {isLive && !isFinalized && <Btn secondary onClick={() => setOpeningImport('stock')}><Upload size={14} /> Import Excel</Btn>}
                   {!isFinalized && (
                     <Btn
                       secondary
@@ -968,7 +1033,7 @@ export default function Settings() {
                       <tbody>
                         {draftStockLots.map((l, i) => {
                           const prod = openingProducts.find((p) => p.id === l.productId);
-                          const isSerialTracked = !!prod?.isSerialTracked;
+                          const isSerialTracked = prod?.isSerialTracked ?? Boolean(l.serialsText?.trim());
                           const lineVal = (Number(l.quantity) || 0) * (Number(l.unitCostRupees) || 0);
 
                           return (
@@ -989,6 +1054,7 @@ export default function Settings() {
                                       setDraftStockLots(next);
                                     }}
                                   >
+                                    {!prod && l.productId && <option value={l.productId}>{importedNames[l.productId] || l.productId}</option>}
                                     {openingProducts.map((p) => (
                                       <option key={p.id} value={p.id}>
                                         {p.name} {p.isSerialTracked ? ' [Serial Tracked]' : ''}
@@ -1475,6 +1541,9 @@ export default function Settings() {
         </Card>
       )}
 
+      {openingImport && !isFinalized &&
+        <OpeningSpreadsheet kind={openingImport} cutoff={cutoffDate}
+          onClose={() => setOpeningImport(null)} onAdd={addOpeningRows} />}
       {finalizeConfirm && (
         <Modal title="Finalize opening balances?" onClose={() => setFinalizeConfirm(false)}>
           <div className="form-body stack">

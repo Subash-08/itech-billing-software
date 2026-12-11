@@ -305,6 +305,7 @@ export const PaginationQuerySchema = z.object({
   category: z.string().trim().max(80).optional(),
   type: z.enum(['Individual', 'Business', 'Dealer']).optional(),
   status: z.enum(['Active', 'Archived', 'All']).optional().default('Active'),
+  stock: z.enum(['All stock', 'Low stock', 'Used']).optional(),
 });
 
 export type PaginationQuery = z.infer<typeof PaginationQuerySchema>;

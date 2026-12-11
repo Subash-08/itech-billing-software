@@ -1,4 +1,6 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
+import {LoadingSkeleton} from './loading-skeleton';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
@@ -13,7 +15,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { useStore } from './store';
-import { TODAY, money, uid } from '@/lib/domain';
+import { money, uid } from '@/lib/domain';
 import SupplierSettlement from './supplier-settlement';
 import CustomerSettlement from './customer-settlement';
 import { Card, Btn, Modal, Field, SearchBox, Badge, Empty, csvDownload } from './ui';
@@ -132,7 +134,7 @@ export function MoneyEntryModal({
   const [method, setMethod] = useState<'Cash' | 'UPI' | 'BankTransfer' | 'Card' | 'Cheque'>('Cash');
   const [subCategory, setSubCategory] = useState<string>('');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState(TODAY);
+  const [date, setDate] = useState(businessDate());
   const [note, setNote] = useState('');
   const [payerPayee, setPayerPayee] = useState('');
   const [supplier, setSupplier] = useState('');
@@ -448,7 +450,7 @@ export function MoneyEntryModal({
                   <input
                     required
                     type="date"
-                    max={TODAY}
+                    max={businessDate()}
                     value={date}
                     onChange={e => setDate(e.target.value)}
                   />
@@ -583,7 +585,7 @@ export function ReversalModal({
 
 export default function MoneyDesk() {
   const { state, isLive, notify } = useStore();
-  const [date, setDate] = useState(TODAY);
+  const [date, setDate] = useState(businessDate());
   const [account, setAccount] = useState('All');
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -658,7 +660,7 @@ export default function MoneyDesk() {
 
   const hist = registerData?.historicalPosition;
   const day = registerData?.daySummary;
-  const isHistoricalDate = date !== TODAY;
+  const isHistoricalDate = date !== businessDate();
 
   async function exportRegister() {
     setIsExporting(true);
@@ -747,10 +749,10 @@ export default function MoneyDesk() {
           <Field label="Date">
             <input
               type="date"
-              max={TODAY}
+              max={businessDate()}
               value={date}
               onChange={e => {
-                setDate(e.target.value || TODAY);
+                setDate(e.target.value || businessDate());
                 setPage(1);
               }}
             />
@@ -768,10 +770,10 @@ export default function MoneyDesk() {
           <div className="cashbook-quick-date">
             <span>Quick date</span>
             <Btn
-              secondary={date !== TODAY}
-              className={date === TODAY ? 'is-current' : ''}
+              secondary={date !== businessDate()}
+              className={date === businessDate() ? 'is-current' : ''}
               onClick={() => {
-                setDate(TODAY);
+                setDate(businessDate());
                 setPage(1);
               }}
             >
@@ -1011,9 +1013,7 @@ export default function MoneyDesk() {
         </div>
 
         {isLoading ? (
-          <div className="body-pad" style={{ textAlign: 'center', color: '#64748b' }}>
-            Loading ledger entries…
-          </div>
+          <LoadingSkeleton compact label="Loading ledger entries…" />
         ) : (
           <div className="table-wrap">
             <table>

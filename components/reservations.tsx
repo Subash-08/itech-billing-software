@@ -1,9 +1,10 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 
 import {useState, useEffect, useCallback, useRef} from 'react';
 import Link from 'next/link';
 import {Plus, ArrowUpRight, RotateCcw, Clock, CheckCircle, AlertTriangle, ShieldCheck} from 'lucide-react';
-import {Reservation, TODAY} from '@/lib/domain';
+import {Reservation} from '@/lib/domain';
 import {useStore} from './store';
 import {PageHead, Card, SearchBox, Btn, Modal, Field, Badge, Empty} from './ui';
 
@@ -169,8 +170,7 @@ export default function Reservations() {
       lotId,
       quantity,
       serials: cleanSerials,
-      reservedAt: TODAY,
-      expiresAt,
+      reservedAt: expiresAt,
       notes: notes.trim(),
     };
     const fingerprint = JSON.stringify(payload);
@@ -323,7 +323,7 @@ export default function Reservations() {
                 {records.map((r: any) => {
                   const cust = state.customers.find((c) => c.id === r.customerId);
                   const prod = state.products.find((p) => p.id === r.productId);
-                  const isExpired = r.status === 'Active' && r.expires < TODAY;
+                  const isExpired = r.status === 'Active' && r.expires < businessDate();
                   const isActive = r.status === 'Active' && !isExpired;
 
                   return (
@@ -527,7 +527,7 @@ export default function Reservations() {
                   <input
                     required
                     type="date"
-                    min={TODAY}
+                    min={businessDate()}
                     value={expiresAt}
                     onChange={(e) => setExpiresAt(e.target.value)}
                     style={{width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--border)'}}

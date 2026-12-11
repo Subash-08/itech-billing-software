@@ -1,3 +1,5 @@
+import {calculateSaleLinePaise} from './sale-line-calculation';
+
 export function allocateDiscountPaise(weights: number[], amount: number): number[] {
   if (!amount) return weights.map(() => 0);
   const total = weights.reduce((sum, weight) => sum + BigInt(weight), 0n);
@@ -16,18 +18,37 @@ export function allocateDiscountPaise(weights: number[], amount: number): number
 /** Shared UI arithmetic. Amount discounts apply to the whole line before tax. */
 export function roundMoney(value:number){return Math.round((value+Number.EPSILON)*100)/100;}
 export type GstInput={invoiceDiscountBps?:number;invoiceLineDiscountPaise?:number;qty:number;rate:number;tax:number;discount:number;discountType?:'Percentage'|'Amount';taxTreatment?:'Taxable'|'Exempt'|'NonGST';priceEntryMode?:'Inclusive'|'Exclusive'};
-export function calculateGst(l:GstInput,inclusive:boolean,taxMode:'Intra-state'|'Inter-state'='Intra-state'){
- const lineInclusive=l.priceEntryMode?l.priceEntryMode==='Inclusive':inclusive;
- const gross=l.qty*l.rate;
- const discount=l.discountType==='Amount'?l.discount:gross*l.discount/100;
- const afterItem=roundMoney(gross-roundMoney(discount));
- const discounted=roundMoney(afterItem-roundMoney(afterItem*(l.invoiceDiscountBps || 0)/10000));
- const taxRate=(l.taxTreatment==='Exempt'||l.taxTreatment==='NonGST')?0:l.tax;
- const baseBeforeFixed=roundMoney((lineInclusive&&taxRate>0)?discounted/(1+taxRate/100):discounted);
- const fixed=(l.invoiceLineDiscountPaise || 0)/100;
- const base=roundMoney(baseBeforeFixed-fixed);
- const tax=roundMoney(lineInclusive&&taxRate>0&&!fixed?discounted-base:base*taxRate/100);
- const total=roundMoney(lineInclusive&&!fixed?discounted:base+tax);
- const igst=taxMode==='Inter-state'?tax:0;const cgst=igst?0:roundMoney(tax/2),sgst=igst?0:roundMoney(tax-cgst);
- return {base,tax,total,cgst,sgst,igst,discount:roundMoney(discount)};
+export function calculateGst(
+  line: GstInput,
+  inclusive: boolean,
+  taxMode: 'Intra-state' | 'Inter-state' = 'Intra-state',
+) {
+  const empty = {base: 0, tax: 0, total: 0, cgst: 0, sgst: 0, igst: 0, discount: 0};
+  // Form fields can be temporarily empty or invalid while the user is typing.
+  // Submission validation remains responsible for rejecting those inputs.
+  try {
+    const calculation = calculateSaleLinePaise({
+      quantity: line.qty,
+      unitRatePaise: Math.round(line.rate * 100),
+      inclusive: line.priceEntryMode ? line.priceEntryMode === 'Inclusive' : inclusive,
+      taxBasisPoints: line.taxTreatment === 'Exempt' || line.taxTreatment === 'NonGST'
+        ? 0 : Math.round(line.tax * 100),
+      discountType: line.discountType || 'Percentage',
+      discountValue: Math.round(line.discount * 100),
+      invoiceDiscountBps: line.invoiceDiscountBps,
+      invoiceLineDiscountPaise: line.invoiceLineDiscountPaise,
+    });
+    const cgstPaise = taxMode === 'Inter-state' ? 0 : Math.round(calculation.taxPaise / 2);
+    return {
+      base: calculation.taxableBasePaise / 100,
+      tax: calculation.taxPaise / 100,
+      total: calculation.totalPaise / 100,
+      cgst: cgstPaise / 100,
+      sgst: taxMode === 'Inter-state' ? 0 : (calculation.taxPaise - cgstPaise) / 100,
+      igst: taxMode === 'Inter-state' ? calculation.taxPaise / 100 : 0,
+      discount: calculation.itemDiscountPaise / 100,
+    };
+  } catch {
+    return empty;
+  }
 }

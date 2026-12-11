@@ -1,16 +1,22 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 import {isLocked} from '@/lib/closing';
+import dynamic from 'next/dynamic';
 import {useRouter} from 'next/navigation';
 import {purchaseLineBalances} from '@/lib/settlement';
 import {lineTotal} from '@/lib/domain';
 import {ReactNode, useState, useEffect} from 'react';
 import Link from 'next/link';
-import {Plus, Pencil, ArrowUpRight, ArrowLeft, Package, Download, Boxes, PackageCheck, TriangleAlert} from 'lucide-react';
-import {Product, TODAY, available, reserved, uid, money, activeReservation, dateLabel} from '@/lib/domain';
+import {Plus, Pencil, ArrowUpRight, ArrowLeft, Package, Download, Boxes, PackageCheck, TriangleAlert, Upload} from 'lucide-react';
+import {Product, available, reserved, uid, money, activeReservation, dateLabel} from '@/lib/domain';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, SearchBox, Badge, Empty, csvDownload} from './ui';
 import {mapProductFromApi} from '@/lib/mappers';
 import PricingHelper from './pricing-helper';
+
+const InventoryImportDialog = dynamic(() => import('./inventory-excel').then(module => module.InventoryImportDialog));
+const InventoryExportDialog = dynamic(() => import('./inventory-excel').then(module => module.InventoryExportDialog));
+const maxSelectedForWorkbook = 200;
 
 export const categories = [
   'Laptops',
@@ -109,7 +115,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
             setError('Serial numbers must be unique.');
             return;
           }
-          if (!product && f.stock && isLocked(state, TODAY)) {
+          if (!product && f.stock && isLocked(state, businessDate())) {
             setError('Today is closed. Opening stock cannot be changed.');
             return;
           }
@@ -146,7 +152,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
             products: product ? s.products.map((p) => (p.id === product.id ? value : p)) : [...s.products, value],
             movements:
               !product && f.stock
-                ? [{id: uid('MOV'), date: TODAY, productId: f.id, qty: f.stock, reason: 'Opening stock', reference: f.id}, ...s.movements]
+                ? [{id: uid('MOV'), date: businessDate(), productId: f.id, qty: f.stock, reason: 'Opening stock', reference: f.id}, ...s.movements]
                 : s.movements,
           }));
           notify('Product saved.');
@@ -334,6 +340,9 @@ export default function Inventory({id}: {id?: string}) {
     setState,
     notify,
     isLive,
+    role,
+    openingStatus,
+    refreshMasterData,
     adjustProductStockApi,
     archiveProductApi,
     restoreProductApi,
@@ -349,6 +358,9 @@ export default function Inventory({id}: {id?: string}) {
   const [q, setQ] = useState('');
   const [category, setCategory] = useState('All');
   const [stock, setStock] = useState('All stock');
+  const [excelDialog, setExcelDialog] = useState<'import' | 'export' | null>(null);
+  const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
+  const [excelRevision, setExcelRevision] = useState(0);
   const [edit, setEdit] = useState(false);
   const [adjust, setAdjust] = useState(false);
   const [page, setPage] = useState(1);
@@ -544,20 +556,23 @@ export default function Inventory({id}: {id?: string}) {
         if (active) setInventorySummaryError(error instanceof Error ? error.message : 'Could not load inventory overview.');
       });
     return () => { active = false; };
-  }, [isLive, id]);
+  }, [isLive, id, excelRevision]);
 
   useEffect(() => {
     if (isLive && !id) {
+      let active = true;
       fetchProductsPage({
         page,
         limit: 10,
         q: q.trim() || undefined,
         category: category === 'All' ? undefined : category,
+        stock: stock === 'Used products' ? 'Used' : stock,
       })
-        .then((res) => setServerData(res))
+        .then((res) => { if (active) setServerData(res); })
         .catch(() => {});
+      return () => { active = false; };
     }
-  }, [isLive, page, q, category, id, fetchProductsPage]);
+  }, [isLive, page, q, category, stock, id, fetchProductsPage, excelRevision]);
 
   useEffect(() => {
     if (!isLive || !id || id === 'new') return;
@@ -585,6 +600,15 @@ export default function Inventory({id}: {id?: string}) {
   if (id && isLive && detailLoading) return <Empty title="Loading product…" />;
   if (id && !p) return <Empty title="Product not found" />;
 
+  const csvRows = p ? [p] : list;
+  const availableNow = (product: Product) => product.availableStock ?? available(state, product);
+  const exportCsv = () => csvDownload('inventory.csv', [
+    ['Product', 'Model', 'Condition', 'On hand', 'Available', 'Price'],
+    ...csvRows.map(product => [
+      product.name, product.model, product.condition, product.stock, availableNow(product), product.price,
+    ]),
+  ]);
+
   return (
     <>
       {p && (
@@ -598,17 +622,12 @@ export default function Inventory({id}: {id?: string}) {
         description={p ? `${p.id} · ${p.model}` : 'Know what’s in stock, what is available to sell and what needs reordering.'}
         actions={
           <>
-            <Btn
-              secondary
-              onClick={() =>
-                csvDownload('inventory.csv', [
-                  ['Product', 'Model', 'Condition', 'On hand', 'Available', 'Price'],
-                  ...list.map((p) => [p.name, p.model, p.condition, p.stock, available(state, p), p.price]),
-                ])
-              }
-            >
+            {isLive && !p && <Btn secondary onClick={() => setExcelDialog('import')}>
+              <Upload size={16} /> Import Excel
+            </Btn>}
+            <Btn secondary onClick={isLive ? () => setExcelDialog('export') : exportCsv}>
               <Download size={16} />
-              Export
+              {p && isLive ? 'Export this product' : 'Export'}
             </Btn>
             {p && (
               isLive && (p as any).status === 'Archived' ? (
@@ -1109,11 +1128,16 @@ export default function Inventory({id}: {id?: string}) {
                 <option>Low stock</option>
                 <option>Used products</option>
               </select>
+              {isLive && selectedProducts.length > 0 && <div className="actions">
+                <Btn secondary onClick={() => setExcelDialog('export')}>Export selected ({selectedProducts.length})</Btn>
+                <Btn secondary onClick={() => setSelectedProducts([])}>Clear selection</Btn>
+              </div>}
             </div>
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
+                    {isLive && <th scope="col">Select</th>}
                     <th>Product</th>
                     <th>Category</th>
                     <th>Condition</th>
@@ -1126,6 +1150,14 @@ export default function Inventory({id}: {id?: string}) {
                 <tbody>
                   {list.map((p) => (
                     <tr key={p.id}>
+                      {isLive && <td><input type="checkbox" aria-label={'Select ' + p.name}
+                        checked={selectedProducts.includes(p.id)}
+                        disabled={selectedProducts.length >= maxSelectedForWorkbook && !selectedProducts.includes(p.id)}
+                        title={selectedProducts.length >= maxSelectedForWorkbook ? 'Export up to 200 selected products at a time.' : undefined}
+                        onChange={event => {
+                          const checked = event.target.checked;
+                          setSelectedProducts(current => checked ? [...current, p.id] : current.filter(id => id !== p.id));
+                        }} /></td>}
                       <td>
                         <Link className="customer-cell" href={'/inventory/' + p.id}>
                           <div className="product-icon">
@@ -1144,7 +1176,7 @@ export default function Inventory({id}: {id?: string}) {
                       <td className="amount">{money(p.price)}</td>
                       <td>{p.stock}</td>
                       <td>
-                        <Badge>{available(state, p) <= p.low ? `${available(state, p)} · Low` : String(available(state, p))}</Badge>
+                        <Badge>{availableNow(p) <= p.low ? `${availableNow(p)} · Low` : String(availableNow(p))}</Badge>
                       </td>
                       <td>
                         <Link href={'/inventory/' + p.id} aria-label={'View ' + p.name}>
@@ -1180,13 +1212,27 @@ export default function Inventory({id}: {id?: string}) {
           </Card>
         </>
       )}
+      {excelDialog === 'import' && <InventoryImportDialog
+        openingFinalized={Boolean(openingStatus?.isFinalized)}
+        onClose={() => setExcelDialog(null)}
+        onApplied={() => {
+          setExcelRevision(revision => revision + 1);
+          void refreshMasterData();
+        }}
+      />}
+      {excelDialog === 'export' && <InventoryExportDialog
+        filters={{query: q, category, stock, productId: p?.id, selectedIds: selectedProducts}}
+        profitUnlocked={role === 'Owner'}
+        onClose={() => setExcelDialog(null)}
+        onCsv={exportCsv}
+      />}
       {edit && <ProductForm product={p} onClose={() => setEdit(false)} />}
       {adjust && p && (
         <Modal title="Stock adjustment" onClose={() => setAdjust(false)}>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (isLocked(state, TODAY)) {
+              if (isLocked(state, businessDate())) {
                 notify('Today is closed. Stock changes are read-only.');
                 return;
               }
@@ -1245,7 +1291,7 @@ export default function Inventory({id}: {id?: string}) {
                     : x
                 ),
                 movements: [
-                  {id: uid('MOV'), date: TODAY, productId: p.id, qty: delta, reason, reference: 'Manual adjustment'},
+                  {id: uid('MOV'), date: businessDate(), productId: p.id, qty: delta, reason, reference: 'Manual adjustment'},
                   ...s.movements,
                 ],
               }));

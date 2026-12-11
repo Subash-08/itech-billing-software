@@ -1,8 +1,9 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 import {useState, useEffect, useCallback} from 'react';
 import Link from 'next/link';
 import {Plus, Pencil, ArrowUpRight, ChevronLeft, ChevronRight, UserPlus} from 'lucide-react';
-import {Enquiry, TODAY, uid, money} from '@/lib/domain';
+import {Enquiry, uid, money} from '@/lib/domain';
 import {useStore, PaginationResult} from './store';
 import {PageHead, Card, SearchBox, Btn, Modal, Field, Badge, Empty} from './ui';
 import {PersonForm} from './people';
@@ -124,13 +125,11 @@ export default function Enquiries() {
               setForm({
                 id: uid('ENQ'),
                 customerId: '',
-                date: TODAY,
-                category: 'New laptop',
+                date: businessDate(),category: 'New laptop',
                 requirement: '',
                 budget: 0,
                 status: 'Open',
-                followUp: TODAY,
-                notes: '',
+                followUp: businessDate(),notes: '',
               })
             }
           >
@@ -206,7 +205,7 @@ export default function Enquiries() {
                   <td>
                     {e.followUp}
                     <small>
-                      {e.followUp <= TODAY && !['Won', 'Closed'].includes(e.status)
+                      {e.followUp <= businessDate() && !['Won', 'Closed'].includes(e.status)
                         ? 'Follow up today'
                         : ''}
                     </small>

@@ -1,9 +1,11 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
+import {LoadingSkeleton} from './loading-skeleton';
 import {useState, useEffect, useCallback, useRef} from 'react';
 import Link from 'next/link';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {Plus, Pencil, ArrowLeft, ArrowUpRight, FileText, RotateCcw, UserPlus} from 'lucide-react';
-import {Job, TODAY, uid, money, dateLabel, available, balance} from '@/lib/domain';
+import {Job, uid, money, dateLabel, available, balance} from '@/lib/domain';
 import {consumePart} from '@/lib/operations';
 import {uploadFile} from '@/lib/upload';
 import {useStore} from './store';
@@ -168,8 +170,7 @@ export function JobForm({
         const newJob: any = {
           id: newJobId,
           customerId,
-          date: TODAY,
-          brand: brand.trim(), model: model.trim(), device: `${brand} ${model}`.trim(),
+          date: businessDate(),brand: brand.trim(), model: model.trim(), device: `${brand} ${model}`.trim(),
           serial: serial.trim(),
           problem: problem.trim(),
           reportedProblem: problem.trim(),
@@ -893,9 +894,7 @@ export default function Services({id}: {id?: string}) {
 
   if (isDetailView && !j && isLoading) {
     return (
-      <div style={{padding: '3rem', textAlign: 'center', opacity: 0.7}}>
-        Loading service job details…
-      </div>
+      <LoadingSkeleton label="Loading service job details…" />
     );
   }
 
@@ -915,7 +914,7 @@ export default function Services({id}: {id?: string}) {
         }
         description={
           isDetailView && j
-            ? `${customer?.name || 'Customer'} · Received ${j.date || j.createdAt?.slice(0, 10) || TODAY}`
+            ? `${customer?.name || 'Customer'} · Received ${j.date || j.createdAt?.slice(0, 10) || businessDate()}`
             : 'From intake to delivery. Manage diagnostic estimates, parts consumption and warranty history.'
         }
         actions={
@@ -1239,7 +1238,7 @@ export default function Services({id}: {id?: string}) {
                       {jobItem.customerSnapshot?.name ||
                         state.customers.find(c => c.id === jobItem.customerId)?.name ||
                         'Customer'}
-                      <small>{jobItem.date || jobItem.createdAt?.slice(0, 10) || TODAY}</small>
+                      <small>{jobItem.date || jobItem.createdAt?.slice(0, 10) || businessDate()}</small>
                     </td>
                     <td className="wrap-cell">
                       {jobItem.reportedProblem || jobItem.problem}
@@ -1268,9 +1267,7 @@ export default function Services({id}: {id?: string}) {
             </table>
           </div>
           {isLoading && !displayList.length && (
-            <div style={{padding: '2rem', textAlign: 'center', opacity: 0.7}}>
-              Loading service jobs…
-            </div>
+            <LoadingSkeleton compact label="Loading service jobs…" />
           )}
           {!displayList.length && !isLoading && <Empty title="No service jobs found" />}
           <div className="table-footer">{displayList.length} service jobs</div>

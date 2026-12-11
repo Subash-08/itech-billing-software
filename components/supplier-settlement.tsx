@@ -1,6 +1,7 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
 import {useState, useEffect} from 'react';
-import {TODAY, uid, money, accountBalance} from '@/lib/domain';
+import {uid, money, accountBalance} from '@/lib/domain';
 import {purchaseLineBalances} from '@/lib/settlement';
 import {addPayment} from '@/lib/operations';
 import {useStore} from './store';
@@ -29,7 +30,7 @@ function LegacySupplierSettlement({
   const [splitPayment, setSplitPayment] = useState(false);
   const [cashPart, setCashPart] = useState('');
   const [bankPart, setBankPart] = useState('');
-  const [date] = useState(TODAY);
+  const [date] = useState(businessDate());
   const [note, setNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [serverPayables, setServerPayables] = useState<any[] | null>(null);

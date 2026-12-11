@@ -1,3 +1,11 @@
 import Workspace from '@/components/workspace';
+import {LoadingSkeleton} from '@/components/loading-skeleton';
 import {Suspense} from 'react';
-export default function Page(){ return <Suspense fallback={<div className="empty">Opening your workspace…</div>}><Workspace/></Suspense>; }
+
+export default function Page() {
+  return (
+    <Suspense fallback={<LoadingSkeleton label="Opening your workspace…" />}>
+      <Workspace />
+    </Suspense>
+  );
+}

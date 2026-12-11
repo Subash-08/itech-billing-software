@@ -8,6 +8,7 @@ import {AppError} from './db';
 import {Identity} from './security';
 import {recordAudit} from './audit';
 import {uid} from '../lib/domain';
+import {effectiveWarrantyStatus} from '../lib/warranty-coverage';
 import {col, executeIdempotentTransaction} from './purchase-service';
 
 export type WarrantyDocument = {
@@ -59,7 +60,22 @@ export async function listWarranties(
   if (query.customerId) filter.customerId = query.customerId;
   if (query.productId) filter.productId = query.productId;
   if (query.invoiceId) filter.invoiceId = query.invoiceId;
-  if (query.status && query.status !== 'All') filter.status = query.status;
+  const date = todayInKolkata();
+  const expired = {$or: [
+    {endDate: {$type: 'string', $ne: '', $lt: date}},
+    {$and: [
+      {$or: [{endDate: null}, {endDate: ''}]},
+      {end: {$type: 'string', $ne: '', $lt: date}},
+    ]},
+  ]};
+  if (query.status === 'Active') {
+    filter.status = 'Active';
+    filter.$and = [{$nor: [expired]}];
+  } else if (query.status === 'Expired') {
+    filter.$and = [{$or: [{status: 'Expired'}, {status: 'Active', ...expired}]}];
+  } else if (query.status && query.status !== 'All') {
+    filter.status = query.status;
+  }
   if (query.serial) {
     try {
       const sNorm = canonicalSerialKey(query.serial);
@@ -92,7 +108,7 @@ export async function listWarranties(
     col(db, 'warranties').countDocuments(filter),
   ]);
 
-  return {items, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit))};
+  return {items: items.map(item => ({...item, status: effectiveWarrantyStatus(item, date)})), total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit))};
 }
 
 export const ClaimSchema = z.object({

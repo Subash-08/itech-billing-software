@@ -1,9 +1,11 @@
 'use client';
+import {businessDate} from '@/lib/business-date';
+import {LoadingSkeleton} from './loading-skeleton';
 import {useState, useEffect, useCallback, useRef} from 'react';
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
 import {useStore} from './store';
-import {TODAY, money, roundedTotal, uid} from '@/lib/domain';
+import {money, roundedTotal, uid} from '@/lib/domain';
 import {START_DATE, nextDate, isLocked, dayFacts, closeDay, assertOpen} from '@/lib/closing';
 import {PageHead, Card, Btn, Field, Badge, Modal} from './ui';
 
@@ -19,7 +21,7 @@ export default function Daybook() {
   const [note, setNote] = useState('');
   const [holiday, setHoliday] = useState(false);
   const [schedule, setSchedule] = useState(false);
-  const [holidayDate, setHolidayDate] = useState('2026-09-20');
+  const [holidayDate, setHolidayDate] = useState(businessDate());
   const [holidayReason, setHolidayReason] = useState('Weekly holiday');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const closeIdemKeyRef = useRef<Record<string, string>>({});
@@ -131,8 +133,8 @@ export default function Daybook() {
 
   // Fallback calculations for demo/offline
   const days: string[] = [];
-  for (let d = TODAY; d >= START_DATE; d = nextDate(d, -1)) days.push(d);
-  const f = dayFacts(state, date || TODAY);
+  for (let d = businessDate(); d >= START_DATE; d = nextDate(d, -1)) days.push(d);
+  const f = dayFacts(state, date || businessDate());
   const lockedOffline = isLocked(state, date);
   const closingOffline = state.closings.find(c => c.date === date);
 
@@ -526,9 +528,7 @@ export default function Daybook() {
 
           <Card title="Closing history">
             {isLoading ? (
-              <div className="body-pad" style={{textAlign: 'center', color: '#64748b'}}>
-                Loading closing history…
-              </div>
+              <LoadingSkeleton compact label="Loading closing history…" />
             ) : (
               <div className="table-wrap">
                 <table>
