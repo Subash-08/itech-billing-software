@@ -1,3 +1,10 @@
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+import {isDemoPath} from './workspace-mode';
+import {isNonGstInvoice} from './invoice-numbering';
+
+import {appendInvoiceAdjustmentPages} from './invoice-adjustment-pdf';
+import {stampCancelledInvoice} from './invoice-pdf-watermark';
+import type {InvoiceAdjustmentSummary} from './invoice-liability';
 import {amountWords} from './amount-words';
 import {Bill,State,totals,lineTotal,invoiceDiscountSummary,paid,balance,roundedTotal} from './domain';
 import type {InvoiceTemplate} from './extensions';
@@ -20,6 +27,7 @@ export async function reportPdfBytes(title:string,headers:string[],rows:(string|
  for(let i=1;i<=doc.getNumberOfPages();i++){doc.setPage(i);doc.setFontSize(8);doc.text(`iTech Computers / Demo report / Page ${i} of ${doc.getNumberOfPages()}`,14,doc.internal.pageSize.getHeight()-9);}return new Uint8Array(doc.output('arraybuffer'));
 }
 export async function invoicePdfBytes(s:State,b:Bill,templateId?:string){
+ b=b.customerPrintBill||b;
  const t=s.templates.find(t=>t.id===(templateId||b.templateId||s.defaultTemplateId))||s.templates[0];const f=t.fields;const company=b.shopSnapshot||s.settings,customer=b.customerSnapshot||s.customers.find(c=>c.id===b.customerId);const total=totals(b),inter=b.taxMode==='Inter-state';const {jsPDF}=await import('jspdf');const {autoTable}=await import('jspdf-autotable');const doc=new jsPDF({orientation:t.orientation,format:t.paper.toLowerCase() as 'a4'|'letter'});const width=doc.internal.pageSize.getWidth();let y=14;
  const colour:[number,number,number]=[1,3,5].map(i=>parseInt(t.accent.slice(i,i+2),16)||0) as [number,number,number];
  const table=(head:string[]|null,body:(string|number)[][],options:Record<string,unknown>={})=>{autoTable(doc,{startY:y,...(head?{head:[head.map(text)]}:{}),body:body.map(r=>r.map(text)),rowPageBreak:'avoid',theme:t.borders?'grid':t.striped?'striped':'plain',styles:{fontSize:t.fontSize*0.75,cellPadding:1.5,overflow:'linebreak'},headStyles:{fillColor:colour,textColor:255},margin:{left:12,right:12,top:14,bottom:20},...options});y=(doc as typeof doc&{lastAutoTable:{finalY:number}}).lastAutoTable.finalY+2;};
@@ -30,17 +38,22 @@ export async function invoicePdfBytes(s:State,b:Bill,templateId?:string){
  const buyer=['Buyer (Bill to)',f.customerName&&customer?.name,f.customerAddress&&customer?.address,f.customerPhone&&customer?.phone,f.customerGst&&'GSTIN: '+(customer?.gst||'Not provided')].filter(Boolean).join('\n');const ship=b.shipTo;table(null,[[buyer,...(f.shipping?[['Ship to (Deliver to)',ship?.name||customer?.name,ship?.address||customer?.address,ship?.phone||customer?.phone,ship?.state,ship?.postalCode].filter(Boolean).join('\n')]:[])]]);
  const discounts = invoiceDiscountSummary(b);
  const showDiscounts = b.kind !== 'Quotation' && f.invoiceDiscount !== false && Boolean(discounts.items || discounts.invoice);
- const columns=t.columns.filter(c=>c.show);const itemRows=b.lines.map((l,i)=>{const tax=lineTotal(l,b.inclusive,b.taxMode);const lineInclusive=l.priceEntryMode?l.priceEntryMode==='Inclusive':b.inclusive;const multiplier=l.taxTreatment==='Taxable'&&l.tax?1+l.tax/100:1;const cells:Record<string,string|number>={index:i+1,description:[l.name,l.description,f.serials&&l.serials.join(', '),f.model&&s.products.find(p=>p.id===l.productId)?.model,f.warranty&&l.warranty>0&&'Warranty: '+l.warranty+' months'].filter(Boolean).join('\n'),hsn:l.hsn,tax:l.taxTreatment==='Exempt'?'Exempt':l.taxTreatment==='NonGST'?'Non-GST':l.tax+'%',qty:l.qty,rateIncl:cash(lineInclusive?l.rate:l.rate*multiplier),rateExcl:cash(lineInclusive?l.rate/multiplier:l.rate),discount:l.discountType==='Amount'?cash(l.discount):l.discount+'%',warranty:l.warranty+' months',amount:cash(showDiscounts ? lineTotal({...l, discount: 0, invoiceDiscountBps: 0, invoiceLineDiscountPaise: 0}, b.inclusive, b.taxMode).base : tax.base)};return columns.map(c=>cells[c.id]??'');});table(columns.map(c=>c.label),itemRows,{styles:{fontSize:Math.min(t.fontSize*0.75,9),cellPadding:1.5,overflow:'linebreak'},columnStyles:Object.fromEntries(columns.map((c,i)=>[i,{halign:c.align}]))});
- const summary:(string|number)[][]=[];if(f.subtotal)summary.push(['Taxable value',cash(total.base)]);if(f.taxes)summary.push(...(inter?[['IGST',cash(total.igst)]]:[['CGST',cash(total.cgst)],['SGST',cash(total.sgst)]]));if (showDiscounts && discounts.items > 0) summary.push(['Item discounts (before GST)', cash(-discounts.items / 100)]);
- if (showDiscounts && discounts.invoice > 0) summary.push([b.discountLabel || 'Invoice discount (before GST)', cash(-discounts.invoice / 100)]);
+ const columns=t.columns.filter(c=>c.show&&!(b.isCustomerPrintCopy&&c.id==='discount'));const itemRows=b.lines.map((l,i)=>{const tax=lineTotal(l,b.inclusive,b.taxMode);const lineInclusive=l.priceEntryMode?l.priceEntryMode==='Inclusive':b.inclusive;const multiplier=l.taxTreatment==='Taxable'&&l.tax?1+l.tax/100:1;const cells:Record<string,string|number>={index:i+1,description:[l.name,l.description,f.serials&&l.serials.join(', '),f.model&&s.products.find(p=>p.id===l.productId)?.model,f.warranty&&l.warranty>0&&'Warranty: '+l.warranty+' months'].filter(Boolean).join('\n'),hsn:l.hsn,tax:l.taxTreatment==='Exempt'?'Exempt':l.taxTreatment==='NonGST'?'Non-GST':l.tax+'%',qty:l.qty,per:'Nos',rateIncl:cash(lineInclusive?l.rate:l.rate*multiplier),rateExcl:cash(lineInclusive?l.rate/multiplier:l.rate),discount:l.discountType==='Amount'?cash(l.discount):l.discount+'%',warranty:l.warranty+' months',amount:cash(showDiscounts ? lineTotal({...l, discount: 0, invoiceDiscountBps: 0, invoiceLineDiscountPaise: 0}, b.inclusive, b.taxMode).base : tax.base)};return columns.map(c=>cells[c.id]??'');});table(columns.map(c=>c.label),itemRows,{styles:{fontSize:Math.min(t.fontSize*0.75,9),cellPadding:1.5,overflow:'linebreak'},columnStyles:Object.fromEntries(columns.map((c,i)=>[i,{halign:c.align}]))});
+ const summary:(string|number)[][]=[];if(f.subtotal)summary.push(['Taxable value',cash(total.base)]);if(f.taxes)summary.push(...(inter?[['IGST',cash(total.igst)]]:[['CGST',cash(total.cgst)],['SGST',cash(total.sgst)]]));if (showDiscounts && discounts.items > 0) summary.push([isNonGstInvoice(b.lines) ? 'Item discounts' : 'Item discounts (before GST)', cash(-discounts.items / 100)]);
+ if (showDiscounts && discounts.invoice > 0) summary.push([b.discountLabel || (isNonGstInvoice(b.lines) ? 'Invoice discount' : 'Invoice discount (before GST)'), cash(-discounts.invoice / 100)]);
  if (b.roundOff) summary.push(['Round off', cash(b.roundOff)]);
  if(f.grandTotal)summary.push(['Total',cash(roundedTotal(b))]);if(f.payments&&b.kind!=='Quotation')summary.push(['Received',cash(b.previewPaid??paid(s,b.id))],['Balance due',cash(b.previewPaid!==undefined?Math.max(0,roundedTotal(b)-b.previewPaid):balance(s,b))]);if(summary.length)table(null,summary,{columnStyles:{0:{fontStyle:'bold'},1:{halign:'right'}}});
  if(f.amountWords)table(null,[['Amount in words',amountWords(roundedTotal(b))]]);
  if(f.taxSummary){const groups=new Map<string,{hsn:string;rate:number;base:number;cgst:number;sgst:number;igst:number;treatment?:string}>();b.lines.forEach(l=>{const treatment=l.taxTreatment||'Taxable';const key=treatment+'-'+l.hsn+'-'+l.tax;const v=lineTotal(l,b.inclusive,b.taxMode);const row=groups.get(key)||{hsn:l.hsn,rate:(treatment==='Exempt'||treatment==='NonGST')?0:l.tax,base:0,cgst:0,sgst:0,igst:0,treatment};row.base+=v.base;row.cgst+=v.cgst;row.sgst+=v.sgst;row.igst+=v.igst;groups.set(key,row);});table(inter?['HSN / SAC','Rate','Taxable','IGST']:['HSN / SAC','GST rate','Taxable','CGST','SGST'],[...groups.values()].map(x=>[x.hsn,x.treatment==='Exempt'?'Exempt':x.treatment==='NonGST'?'Non-GST':x.rate+'%',cash(x.base),...(inter?[cash(x.igst)]:[cash(x.cgst),cash(x.sgst)])]));}
  if(f.notes&&b.notes)table(null,[['Notes',b.notes]]);if(f.declaration)table(null,[['Declaration',company.declaration]]);if(f.bank)table(null,[['Bank details',[company.name,company.bank,company.account,company.ifsc].join('\n')]]);if(f.signatures)table(null,[['Customer seal and signature','For '+company.name+'\n\nAuthorised signatory']]);
+ if(typeof window !== 'undefined' && isDemoPath(window.location.pathname)){
+  for(let page=1;page<=doc.getNumberOfPages();page++){doc.setPage(page);doc.setFontSize(12);doc.setTextColor(150);doc.text('DEMO - SAMPLE DATA',12,8);}
+ }
+ if(b.status==='Cancelled')stampCancelledInvoice(doc);
+ await appendInvoiceAdjustmentPages(doc,b.invoiceAdjustmentSummary);
  for(let i=1;i<=doc.getNumberOfPages();i++){doc.setPage(i);doc.setFontSize(8);doc.setTextColor(70);if(f.footer&&t.footer)doc.text(text(t.footer),12,doc.internal.pageSize.getHeight()-12,{maxWidth:width-24});doc.text(`${b.id} / ${i} of ${doc.getNumberOfPages()}`,12,doc.internal.pageSize.getHeight()-7);}return new Uint8Array(doc.output('arraybuffer'));
 }
-export async function invoiceZipBytes(s:State,bills:Bill[],templateId?:string){if(!bills.length)throw new Error('Select at least one invoice.');if(bills.length>100)throw new Error('Export up to 100 invoices at a time.');const {default:JSZip}=await import('jszip');const zip=new JSZip();for(const b of bills){zip.file(safeFilename(b.id)+'.pdf',await invoicePdfBytes(s,b,templateId));}zip.file('invoice-index.xlsx',await workbookBytes('Invoice archive',['Invoice','Date','Customer','Total','Paid','Due'],bills.map(b=>[b.id,b.date,s.customers.find(c=>c.id===b.customerId)?.name||'',roundedTotal(b),paid(s,b.id),balance(s,b)]),'Selected invoice records'));return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});}
+export async function invoiceZipBytes(s:State,bills:Bill[],templateId?:string){if(!bills.length)throw new Error('Select at least one invoice.');if(bills.length>100)throw new Error('Export up to 100 invoices at a time.');const {default:JSZip}=await import('jszip');const zip=new JSZip();for(const b of bills){zip.file(safeFilename(b.id)+'.pdf',await invoicePdfBytes(s,b,templateId));}zip.file('invoice-index.xlsx',await workbookBytes('Invoice archive',['Invoice','Date','Customer','Original total','Adjustments','Adjusted value','Paid','Due'],bills.map(b=>[b.id,b.date,s.customers.find(c=>c.id===b.customerId)?.name||'',(b.invoiceAdjustmentSummary?.originalTotalPaise ?? Math.round(roundedTotal(b)*100))/100,(b.invoiceAdjustmentSummary?.adjustmentTotalPaise || 0)/100,(b.invoiceAdjustmentSummary?.effectiveTotalPaise ?? Math.round(roundedTotal(b)*100))/100,paid(s,b.id),balance(s,b)]),'Selected invoice records'));return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});}
 
 async function waitForPreviewAssets(element: HTMLElement) {
  const images=Array.from(element.querySelectorAll('img'));
@@ -49,7 +62,7 @@ async function waitForPreviewAssets(element: HTMLElement) {
 }
 
 /** Render the exact browser invoice preview rather than rebuilding a second PDF layout. */
-export async function invoicePreviewPdfBytes(element:HTMLElement,template:InvoiceTemplate){
+export async function invoicePreviewPdfBytes(element:HTMLElement,template:InvoiceTemplate,adjustmentSummary?:InvoiceAdjustmentSummary){
  await waitForPreviewAssets(element);
  const [{jsPDF},html2canvasModule]=await Promise.all([import('jspdf'),import('html2canvas')]);
  const html2canvas: any=(html2canvasModule as any).default||html2canvasModule;
@@ -62,6 +75,10 @@ export async function invoicePreviewPdfBytes(element:HTMLElement,template:Invoic
   scale:captureScale,useCORS:true,allowTaint:false,backgroundColor:'#ffffff',logging:false,
   width:sourceWidth,height:Math.max(1,element.scrollHeight),windowWidth:sourceWidth,
   scrollX:0,scrollY:-window.scrollY,
+  onclone: (_clone: Document, target: HTMLElement) => {
+    // Stamp each PDF page after capturing the invoice.
+    target.classList.remove('cancelled-invoice-paper');
+  },
  });
  const pageWidth=doc.internal.pageSize.getWidth();
  const pageHeight=doc.internal.pageSize.getHeight();
@@ -75,6 +92,8 @@ export async function invoicePreviewPdfBytes(element:HTMLElement,template:Invoic
  // not a genuinely multi-page invoice. Fit that complete A4 canvas to one page.
  if(canvas.height*ratio<=availableHeight*1.12){
   doc.addImage(canvas.toDataURL('image/png'),'PNG',margin,margin,canvas.width*fittedRatio,canvas.height*fittedRatio,undefined,'FAST');
+  if(element.classList.contains('cancelled-invoice-paper'))stampCancelledInvoice(doc);
+  await appendInvoiceAdjustmentPages(doc, adjustmentSummary);
   return new Uint8Array(doc.output('arraybuffer'));
  }
  const pageSlicePixels=Math.max(1,Math.floor(availableHeight/ratio));
@@ -95,13 +114,21 @@ export async function invoicePreviewPdfBytes(element:HTMLElement,template:Invoic
   sourceY+=sliceHeight;
   pageIndex+=1;
  }
+ if(element.classList.contains('cancelled-invoice-paper'))stampCancelledInvoice(doc);
+ await appendInvoiceAdjustmentPages(doc, adjustmentSummary);
  return new Uint8Array(doc.output('arraybuffer'));
 }
 
-export async function invoicePreviewZipBytes(entries:Array<{name:string;element:HTMLElement;template:InvoiceTemplate}>){
+export async function invoicePreviewZipBytes(entries:Array<{name:string;element:HTMLElement;template:InvoiceTemplate;adjustmentSummary?:InvoiceAdjustmentSummary}>){
  if(!entries.length)throw new Error('Select at least one document.');
  if(entries.length>100)throw new Error('Export up to 100 documents at a time.');
  const {default:JSZip}=await import('jszip');const zip=new JSZip();
- for(const entry of entries)zip.file(safeFilename(entry.name)+'.pdf',await invoicePreviewPdfBytes(entry.element,entry.template));
+ for(const entry of entries){
+  const base = safeFilename(entry.name);
+  let filename = base + '.pdf';
+  let duplicate = 1;
+  while(zip.file(filename)) filename = base + '-' + (++duplicate) + '.pdf';
+  zip.file(filename,await invoicePreviewPdfBytes(entry.element,entry.template,entry.adjustmentSummary));
+ }
  return zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }

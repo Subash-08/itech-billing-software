@@ -1,8 +1,11 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {CustomerSelector} from './customer-selector';
 import {businessDate} from '@/lib/business-date';
 import {LoadingSkeleton} from './loading-skeleton';
 import { useState, useEffect, useCallback, useRef } from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {
   ArrowDownToLine,
   ArrowRightLeft,
@@ -102,6 +105,7 @@ interface RegisterResponse {
       profitPaise: number | null;
       profitPending: boolean;
     }>;
+    invoiceAdjustments?: Array<{_id: string; invoiceId: string; reference: string; reason: string; amountPaise: number}>;
   } | null;
   filterSummary: {
     totalInPaise: number;
@@ -330,14 +334,7 @@ export function MoneyEntryModal({
           {isCustomer ? (
             <>
               <Field label="Customer">
-                <select required value={customer} onChange={e => setCustomer(e.target.value)}>
-                  <option value="">Choose customer</option>
-                  {state.customers.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `(${c.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
+                <CustomerSelector kind="customer" value={customer} onChange={setCustomer} />
               </Field>
               <div className="notice">
                 Customer collection settles opening dues and issued sales/service invoices directly via the customer ledger,
@@ -347,14 +344,7 @@ export function MoneyEntryModal({
           ) : isSupplier ? (
             <>
               <Field label="Supplier">
-                <select required value={supplier} onChange={e => setSupplier(e.target.value)}>
-                  <option value="">Choose supplier</option>
-                  {state.suppliers.map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                <CustomerSelector kind="supplier" value={supplier} onChange={setSupplier} />
               </Field>
               <div className="notice">
                 Next, review purchased bills, select lines to pay, and choose Cash or Bank. This settles
@@ -714,6 +704,9 @@ export default function MoneyDesk() {
         ['Invoice', 'Customer', 'Category', 'Invoice amount', 'Cash received', 'GPay / Bank', 'Outstanding', 'Payment status'],
         ...day.invoices.map(invoice => [invoice.invoiceNumber, invoice.customerName, categoryLabel(invoice.businessCategory), (invoice.totalPaise / 100).toFixed(2), (invoice.cashReceivedPaise / 100).toFixed(2), (invoice.bankReceivedPaise / 100).toFixed(2), (invoice.duePaise / 100).toFixed(2), invoice.paymentStatus]),
         [],
+        ['Invoice adjustments', 'Reason', 'Amount'],
+        ...(day.invoiceAdjustments || []).map(adjustment => [adjustment.reference, adjustment.reason, (adjustment.amountPaise / 100).toFixed(2)]),
+        [],
         ['Cashbook activity'],
         ['Date', 'Activity', 'Category', 'Account', 'Direction', 'Amount', 'Payment method', 'Reference', 'Party'],
         ...fullRegister.movements.map(m => [m.date, m.reason || m.category, m.category, m.account, m.direction, (m.amountPaise / 100).toFixed(2), m.paymentMethod || '', m.reference || '', m.partyName || '']),
@@ -801,7 +794,7 @@ export default function MoneyDesk() {
             <dl>
               <div><dt>Cash received</dt><dd>{day ? money(day.sales.cashReceivedPaise / 100) : '—'}</dd></div>
               <div><dt>GPay / Bank received</dt><dd>{day ? money(day.sales.bankReceivedPaise / 100) : '—'}</dd></div>
-              <div className="summary-total"><dt>Sales billed</dt><dd>{day ? money(day.sales.totalPaise / 100) : isLoading ? 'Loading…' : '—'}</dd></div>
+              <div className="summary-total"><dt>Net sales billed</dt><dd>{day ? money(day.sales.totalPaise / 100) : isLoading ? 'Loading…' : '—'}</dd></div>
             </dl>
           </article>
 
@@ -921,7 +914,7 @@ export default function MoneyDesk() {
                 </thead>
                 <tbody>
                   {day.invoices.map(invoice => (
-                    <tr key={invoice._id}>
+                    <tr key={invoice._id} data-record-href={'/sales/' + invoice._id}>
                       <td>
                         <Link className="record-link" href={'/sales/' + invoice._id}>{invoice.invoiceNumber}</Link>
                         <small>{invoice.customerName}</small>
@@ -954,6 +947,13 @@ export default function MoneyDesk() {
             />
           )}
         </Card>
+        {!!day?.invoiceAdjustments?.length && <Card title="Invoice adjustments and returns posted on this date">
+          <div className="table-wrap"><table><thead><tr><th>Reference</th><th>Reason</th><th>Sales adjustment</th></tr></thead>
+            <tbody>{day.invoiceAdjustments.map(adjustment => <tr key={adjustment._id}>
+              <td><Link href={'/sales/' + adjustment.invoiceId}>{adjustment.reference}</Link></td>
+              <td>{adjustment.reason}</td><td className="amount">{money(adjustment.amountPaise / 100)}</td>
+            </tr>)}</tbody></table></div>
+        </Card>}
       </section>
 
       {isLive && registerData && (

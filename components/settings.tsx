@@ -1,7 +1,17 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {requestDiscardChanges, markChangesSaved} from './unsaved-changes';
+import Link from '@/components/workspace-navigation';
+import SetupNotice from './setup-notice';
+import InvoiceNumberSettings from './invoice-number-settings';
+import {invoiceSeries, formatIssuedInvoiceNumber, type InvoiceSeries} from '@/lib/invoice-numbering';
+import {inventorySpreadsheetImportEnabled} from '@/lib/inventory-import-feature';
 import {useState, useEffect, useCallback} from 'react';
-import {useSearchParams} from 'next/navigation';
+import {useSearchParams} from '@/components/workspace-navigation';
 import OpeningSpreadsheet, {type OpeningPreviewRow} from './opening-spreadsheet';
+import dynamic from 'next/dynamic';
+const OpeningProductImport = dynamic(() => import('./inventory-excel').then(module => module.InventoryImportDialog));
 import {
   Save,
   Download,
@@ -74,17 +84,26 @@ export default function Settings() {
 
   const searchParams = useSearchParams();
   const opensSetup = searchParams.get('tab') === 'opening';
-  const [tab, setTab] = useState(opensSetup ? 'Opening setup' : 'Shop details');
+  const [tab, setTab] = useState(opensSetup ? 'Opening setup' : searchParams.get('tab') === 'numbering' ? 'Invoice numbering' : 'Shop details');
   const [openingImport, setOpeningImport] = useState<'stock' | 'payables' | null>(null);
   const [f, setF] = useState({...state.settings});
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [reset, setReset] = useState(false);
   const [finalizeConfirm, setFinalizeConfirm] = useState(false);
   const [auditList, setAuditList] = useState<any[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const [auditRevision, setAuditRevision] = useState(0);
 
   // Opening setup draft state
   const today = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata'}).format(new Date());
   const [todayYear, todayMonth, todayDay] = today.split('-').map(Number);
+  const financialYearStart = todayMonth >= 4 ? todayYear : todayYear - 1;
+  const invoiceFinancialYear = `${financialYearStart}-${financialYearStart + 1}`;
+  const [openingNumberValues, setOpeningNumberValues] = useState<Record<InvoiceSeries, string> | null>(null);
+  const [openingNumberMinimum, setOpeningNumberMinimum] = useState<Record<InvoiceSeries, number> | null>(null);
+  const [openingNumberError, setOpeningNumberError] = useState('');
+
   const previousDate = new Date(Date.UTC(todayYear, todayMonth - 1, todayDay - 1)).toISOString().slice(0, 10);
   const [cutoffDate, setCutoffDate] = useState(openingStatus?.cutoffDate || previousDate);
   const [cashRupees, setCashRupees] = useState<number | ''>((openingStatus?.openingCashPaise || 0) / 100);
@@ -93,6 +112,9 @@ export default function Settings() {
   const [draftPayables, setDraftPayables] = useState<DraftPayableRow[]>([]);
   const [draftStockLots, setDraftStockLots] = useState<DraftStockRow[]>([]);
   const [draftVersion, setDraftVersion] = useState<number>(openingStatus?.draftVersion || 0);
+  const [openingReload, setOpeningReload] = useState(0);
+  const [openingLoading, setOpeningLoading] = useState(false);
+  const [openingLoadError, setOpeningLoadError] = useState('');
   const [savingDraft, setSavingDraft] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
   const [correctingCutoff, setCorrectingCutoff] = useState(false);
@@ -101,6 +123,7 @@ export default function Settings() {
   const [openingCustomers, setOpeningCustomers] = useState(state.customers);
   const [openingSuppliers, setOpeningSuppliers] = useState(state.suppliers);
   const [openingProducts, setOpeningProducts] = useState(state.products);
+  const [openingProductImport, setOpeningProductImport] = useState(false);
   const [importedNames, setImportedNames] = useState<Record<string, string>>({});
   const [storageInfo, setStorageInfo] = useState<any>(null);
   const [customCloudName, setCustomCloudName] = useState('');
@@ -198,6 +221,7 @@ export default function Settings() {
         throw new Error('Storage configuration changed. Review the refreshed connection and submit again. Your entries have been preserved.');
       }
       if (!res.ok) throw new Error(data.error || 'Failed to save storage settings.');
+      markChangesSaved('[data-unsaved-scope="storage-settings"]');
       notify('Custom Cloudinary storage activated for future uploads.');
       setStorageStatusMsg({type: 'success', text: '✓ Custom storage activated successfully!'});
       setCustomApiSecret('');
@@ -236,6 +260,7 @@ export default function Settings() {
         throw new Error('Storage configuration changed. Review the refreshed connection and submit again. Your entries have been preserved.');
       }
       if (!res.ok) throw new Error(data.error || 'Failed to reset storage.');
+      markChangesSaved('[data-unsaved-scope="storage-settings"]');
       notify('Switched to platform storage for future uploads.');
       setStorageStatusMsg({type: 'success', text: '✓ Switched to platform storage for future uploads.'});
       setStorageAccountPassword('');
@@ -273,22 +298,54 @@ export default function Settings() {
   }, [openingStatus]);
 
   useEffect(() => {
+    setOpeningNumberValues(null);
+    setOpeningNumberMinimum(null);
+  }, [companySession?.tenantId, invoiceFinancialYear]);
+
+  useEffect(() => {
+    if (tab !== 'Opening setup' || !isLive || openingStatus?.isFinalized) return;
+    let active = true;
+    setOpeningNumberError('');
+    fetch('/api/company/invoice-numbering', {cache: 'no-store'}).then(async res => {
+      const json = await res.json();
+      if (!res.ok) throw Error(json.error || 'Unable to load invoice numbering.');
+      if (json.year !== invoiceFinancialYear) throw Error('Financial year changed. Reload Opening Setup.');
+      if (!active) return;
+      const minimum = Object.fromEntries(json.series.map((series: {type: InvoiceSeries; next: number}) => [series.type, series.next])) as Record<InvoiceSeries, number>;
+      setOpeningNumberMinimum(minimum);
+      setOpeningNumberValues(previous => previous || Object.fromEntries(invoiceSeries.map(series => [series.type, String(minimum[series.type])])) as Record<InvoiceSeries, string>);
+    }).catch(error => {if (active) setOpeningNumberError(error.message);});
+    return () => {active = false;};
+  }, [tab, isLive, openingStatus?.isFinalized, invoiceFinancialYear, companySession?.tenantId]);
+
+  useEffect(() => {
+    let active = true;
     if (tab === 'Opening setup' && isLive) {
+      setOpeningLoading(true);
+      setOpeningLoadError('');
       Promise.all([
         fetchCustomersPage({limit: 100}),
         fetchSuppliersPage({limit: 100}),
         fetchProductsPage({limit: 100}),
       ]).then(([customers, suppliers, products]) => {
+        if (!active) return;
         setOpeningCustomers(customers.records);
         setOpeningSuppliers(suppliers.records);
         setOpeningProducts(products.records);
       }).catch(() => {});
       fetchOpeningDraftApi().then((draft) => {
-        if (draft) {
+        if (active) {
+          setOpeningLoading(false);
+          if (!draft) setOpeningLoadError('Could not load your saved opening draft. Refresh draft before saving.');
+        }
+        if (active && draft) {
           if (draft.cutoffDate) setCutoffDate(draft.cutoffDate);
           setCashRupees((draft.openingCashPaise || 0) / 100);
           setBankRupees((draft.openingBankPaise || 0) / 100);
           if (draft.draftVersion !== undefined) setDraftVersion(draft.draftVersion);
+          if (draft.invoiceNumbering?.year === invoiceFinancialYear && draft.invoiceNumbering.next) {
+            setOpeningNumberValues(Object.fromEntries(invoiceSeries.map(series => [series.type, String(draft.invoiceNumbering.next[series.type])])) as Record<InvoiceSeries, string>);
+          }
           if (Array.isArray(draft.draftReceivables)) {
             setDraftReceivables(
               draft.draftReceivables.map((r: any) => ({
@@ -317,8 +374,8 @@ export default function Settings() {
                 productId: l.productId || '',
                 batchNumber: l.batchNumber || '',
                 receivedDate: l.receivedDate || draft.cutoffDate || previousDate,
-                quantity: l.quantity !== undefined ? l.quantity : 1,
-                unitCostRupees: (l.unitCostPaise || l.costPaise || 0) / 100,
+                quantity: l.quantity ?? l.qty ?? 1,
+                unitCostRupees: (l.unitCostPaise ?? l.costPaise ?? 0) / 100,
                 serialsText: Array.isArray(l.serials) ? l.serials.join(', ') : '',
               }))
             );
@@ -326,18 +383,25 @@ export default function Settings() {
         }
       });
     }
-  }, [tab, isLive, fetchOpeningDraftApi, fetchCustomersPage, fetchSuppliersPage, fetchProductsPage, previousDate]);
+    return () => {active = false;};
+  }, [tab, isLive, fetchOpeningDraftApi, fetchCustomersPage, fetchSuppliersPage, fetchProductsPage, previousDate, invoiceFinancialYear, companySession?.tenantId, openingReload]);
 
   useEffect(() => {
-    if (tab === 'Activity history' && isLive) {
-      fetch('/api/master/audit')
-        .then((r) => r.json())
-        .then((data) => {
-          if (data.records) setAuditList(data.records);
-        })
-        .catch(() => {});
-    }
-  }, [tab, isLive]);
+    if (tab !== 'Activity history' || !isLive) return;
+    let active = true;
+    setAuditLoading(true);
+    setAuditError('');
+    setAuditList([]);
+    fetch('/api/master/audit?limit=20', {cache: 'no-store'})
+      .then(async response => {
+        const data = await response.json();
+        if (!response.ok) throw Error(data.error || 'Could not load activity history.');
+        if (active) setAuditList(data.records || []);
+      })
+      .catch(error => {if (active) setAuditError(error.message);})
+      .finally(() => {if (active) setAuditLoading(false);});
+    return () => {active = false;};
+  }, [tab, isLive, companySession?.tenantId, auditRevision]);
 
   const set = (k: string, v: string) => setF((x) => ({...x, [k]: v}));
 
@@ -347,7 +411,7 @@ export default function Settings() {
     setSavingSettings(true);
     try {
       const saved = await saveSettingsApi(f, logoFile || undefined);
-      if (saved) setLogoFile(null);
+      if (saved) {markChangesSaved('[data-unsaved-scope="shop-settings"]'); setLogoFile(null);}
     } finally {
       setSavingSettings(false);
     }
@@ -412,7 +476,10 @@ export default function Settings() {
 
   function buildDraftPayload() {
     return {
+      expectedDraftVersion: draftVersion,
       cutoffDate,
+      ...(openingNumberValues ? {invoiceNumbering: {year: invoiceFinancialYear,
+        next: Object.fromEntries(invoiceSeries.map(series => [series.type, Number(openingNumberValues[series.type])]))}} : {}),
       openingCashPaise: Math.round(totalCash * 100),
       openingBankPaise: Math.round(totalBank * 100),
       draftReceivables: draftReceivables
@@ -454,24 +521,43 @@ export default function Settings() {
     };
   }
 
+  function validateOpeningNumbers() {
+    if (openingLoading || openingLoadError) {notify('Refresh draft and wait for the saved opening setup to load before saving.'); return false;}
+    if (!openingNumberValues || !openingNumberMinimum) {
+      notify('Wait for invoice numbering to load, or reopen Opening Setup to retry.'); return false;
+    }
+    for (const series of invoiceSeries) {
+      const next = Number(openingNumberValues[series.type]);
+      if (!Number.isSafeInteger(next) || next < openingNumberMinimum[series.type]) {
+        notify(`${series.label}: enter a whole number of at least ${openingNumberMinimum[series.type]}.`); return false;
+      }
+      try {formatIssuedInvoiceNumber(series.prefix, invoiceFinancialYear, next);}
+      catch (error) {notify((error as Error).message); return false;}
+    }
+    return true;
+  }
+
   async function handleSaveDraft() {
+    if (!validateOpeningNumbers()) return;
     setSavingDraft(true);
     try {
       const payload = buildDraftPayload();
       const result = await saveOpeningDraftApi(payload);
-      if (result.success && result.draftVersion !== undefined) setDraftVersion(result.draftVersion);
+      if (result.success) {markChangesSaved('[data-unsaved-scope="opening-setup"]'); if (result.draftVersion !== undefined) setDraftVersion(result.draftVersion);}
     } finally {
       setSavingDraft(false);
     }
   }
 
   async function handleFinalize() {
+    if (!validateOpeningNumbers()) {setFinalizeConfirm(false); return;}
     setFinalizing(true);
     try {
       // Always save draft first to guarantee backend has latest edited state
       const payload = buildDraftPayload();
       const draftSaved = await saveOpeningDraftApi(payload);
       if (!draftSaved.success) return;
+      markChangesSaved('[data-unsaved-scope="opening-setup"]');
 
       const success = await finalizeOpeningApi({expectedDraftVersion: draftSaved.draftVersion});
       if (success) {
@@ -483,6 +569,11 @@ export default function Settings() {
   }
 
   const isFinalized = !!openingStatus?.isFinalized;
+  const missingShopFields = Object.entries({
+    name: 'Shop name', phone: 'Contact phone', address: 'Shop address',
+    state: 'State name', stateCode: 'GST state code', postalCode: 'Postal code',
+  }).filter(([key]) => !String(state.settings[key as keyof typeof state.settings] || '').trim()).map(([, label]) => label);
+
   const needsCutoffCorrection = isFinalized && cutoffDate >= today;
 
   async function handleCorrectCutoff() {
@@ -523,24 +614,38 @@ export default function Settings() {
         }
       />
 
-      {isLive && (
-        <div className="notice spaced" style={{backgroundColor: '#f0fdf4', borderColor: '#bbf7d0', color: '#166534'}}>
-          <strong>Live company account active.</strong>{state.settings.name ? <> Current company: <b>{state.settings.name}</b>.</> : <> Company identity is not configured yet.</>}
-          {' '}Saved settings and business records are stored directly in MongoDB Atlas.
-          {businessDataMode === 'demo-imported' && <span> (Sample master data imported for evaluation).</span>}
-        </div>
-      )}
+      {isLive && (missingShopFields.length ? (
+        <SetupNotice tone="warning" title="Complete your shop details"
+          action={tab !== 'Shop details' && <Btn onClick={() => requestDiscardChanges(() => setTab('Shop details'))}>Complete shop details</Btn>}>
+          <p>Save these required details before finalizing opening balances or recording business activity.</p>
+          <ul className="setup-missing-fields" aria-label="Required shop details">{missingShopFields.map(label => <li key={label}>{label}</li>)}</ul>
+        </SetupNotice>
+      ) : (
+        <SetupNotice tone="success" title={state.settings.name}>
+          <p>Live company account. Your changes are saved to this company.{businessDataMode === 'demo-imported' ? ' This company contains imported sample data.' : ''}</p>
+        </SetupNotice>
+      ))}
 
       <div className="tabs">
-        {['Shop details', 'Opening setup', 'Users & access', 'Data & retention', 'Activity history'].map((t) => (
-          <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
+        {['Shop details', 'Invoice numbering', 'Opening setup', 'Users & access', 'Data & retention', 'Activity history'].map((t) => (
+          <button key={t} className={tab === t ? 'active' : ''} onClick={() => {
+            if (tab === t) return;
+            requestDiscardChanges(() => {
+              if (tab === 'Shop details') {setF({...state.settings}); setLogoFile(null);}
+              if (tab === 'Data & retention') {
+                setShowCustomForm(false); setCustomCloudName(''); setCustomApiKey(''); setCustomApiSecret(''); setStorageAccountPassword('');
+              }
+              if (tab === 'Opening setup') {setOpeningNumberValues(null); setOpeningNumberMinimum(null);}
+              setTab(t);
+            });
+          }}>
             {t}
           </button>
         ))}
       </div>
 
       {tab === 'Shop details' ? (
-        <form onSubmit={handleSettingsSubmit}>
+        <form data-unsaved-scope="shop-settings" onSubmit={handleSettingsSubmit}>
           <Card
             title="Shop and invoice details"
             actions={
@@ -610,6 +715,8 @@ export default function Settings() {
             {isLive ? ' Changes persist across sessions.' : ' Keep real credentials out of this mock workspace.'}
           </div>
         </form>
+      ) : tab === 'Invoice numbering' ? (
+        <InvoiceNumberSettings isLive={isLive} />
       ) : tab === 'Opening setup' ? (
         <div className="stack">
           <Card
@@ -618,18 +725,22 @@ export default function Settings() {
               isFinalized ? (
                 <Badge>Finalized & Locked</Badge>
               ) : (
-                <Badge>Draft (Version {draftVersion})</Badge>
+                <div className="actions"><Badge>Draft (Version {draftVersion})</Badge>
+                  <Btn secondary disabled={openingLoading || savingDraft || finalizing} onClick={() => requestDiscardChanges(() => {
+                    markChangesSaved('[data-unsaved-scope="opening-setup"]');
+                    setOpeningReload(value => value + 1);
+                  }, document.querySelector('[data-unsaved-scope="opening-setup"]'))}>{openingLoading ? 'Loading…' : 'Refresh draft'}</Btn>
+                </div>
               )
             }
           >
-            <div className="body-pad stack">
+            <div className="body-pad stack" data-unsaved-scope={isFinalized ? undefined : "opening-setup"}>
+              {openingLoadError && <div className="notice" role="alert">{openingLoadError}</div>}
               {isFinalized ? (
                 <>
-                  <div className="notice" style={{backgroundColor: '#eff6ff', borderColor: '#bfdbfe', color: '#1e40af'}}>
-                    <CheckCircle2 size={18} style={{display: 'inline', marginRight: 6, verticalAlign: 'text-bottom'}} />
-                    <strong>Opening balances are finalized and locked.</strong> Cutoff date: <b>{cutoffDate}</b>. Opening
-                    stock lots, serial units, receivables, payables, and cash/bank ledger entries are posted to your company ledger.
-                  </div>
+                  <SetupNotice tone="success" title="Opening setup finalized">
+                    <p>Balances and initial stock were posted through <strong>{cutoffDate}</strong>. Record future purchases, receipts and payments on the current business day.</p>
+                  </SetupNotice>
                   {needsCutoffCorrection && (
                     <div className="notice" style={{backgroundColor: '#fff7ed', borderColor: '#fdba74', color: '#9a3412'}}>
                       <AlertCircle size={18} style={{display: 'inline', marginRight: 6, verticalAlign: 'text-bottom'}} />
@@ -642,11 +753,10 @@ export default function Settings() {
                   )}
                 </>
               ) : (
-                <div className="notice">
-                  <AlertCircle size={18} style={{display: 'inline', marginRight: 6, verticalAlign: 'text-bottom'}} />
-                  Opening setup is currently in <b>Draft</b> status (v{draftVersion}). You can save drafts repeatedly without
-                  affecting your live ledger or inventory. When finalized, the saved draft is atomically posted and locked permanently.
-                </div>
+                <SetupNotice title="Prepare your opening balances and initial stock">
+                  <p>Choose your cutoff date, enter the money and stock already in your shop, and add any old customer or supplier dues. Save a draft, review the totals, then finalize once.</p>
+                  <p className="setup-notice-detail">Draft version {draftVersion}. Stock and account balances are posted when you finalize.</p>
+                </SetupNotice>
               )}
 
               {/* 1. Base Cash, Bank & Cutoff */}
@@ -680,6 +790,33 @@ export default function Settings() {
                     onChange={(e) => setBankRupees(e.target.value === '' ? '' : +e.target.value)}
                   />
                 </Field>
+              </div>
+
+              <div className="stack" id="opening-invoice-numbering">
+                {isFinalized ? (
+                  <InvoiceNumberSettings isLive={isLive} />
+                ) : (
+                  <Card title="Invoice starting numbers">
+                    <div className="form-body stack">
+                      <p>Financial year <strong>{invoiceFinancialYear}</strong>. Enter the first number for each series. For a new shop, leave all three at 1. When moving from another billing system, enter the next unused number.</p>
+                      {openingNumberError && <p role="alert" className="error">{openingNumberError} Reopen Opening Setup to retry.</p>}
+                      {isLive && !openingNumberValues && !openingNumberError && <p role="status">Loading starting numbers…</p>}
+                      {openingNumberValues && openingNumberMinimum && <div className="form-grid">
+                        {invoiceSeries.map(series => {
+                          const next = Number(openingNumberValues[series.type]);
+                          let preview = 'Enter a valid number';
+                          try {preview = formatIssuedInvoiceNumber(series.prefix, invoiceFinancialYear, next);} catch {}
+                          return <Field key={series.type} label={series.label} hint={`Next available: ${openingNumberMinimum[series.type]}. Preview: ${preview}`}>
+                            <input type="number" min={openingNumberMinimum[series.type]} step="1"
+                              value={openingNumberValues[series.type]} disabled={savingDraft || finalizing}
+                              onChange={e => setOpeningNumberValues(previous => previous ? {...previous, [series.type]: e.target.value} : null)} />
+                          </Field>;
+                        })}
+                      </div>}
+                      <small>These values are saved with your opening draft and take effect when you finalize Opening Setup.</small>
+                    </div>
+                  </Card>
+                )}
               </div>
 
               {/* 2. Customer Receivables */}
@@ -840,7 +977,7 @@ export default function Settings() {
                     <Truck size={16} style={{display: 'inline', marginRight: 6, verticalAlign: 'text-bottom'}} />
                     Supplier Opening Payables ({draftPayables.length})
                   </strong>
-                  {isLive && !isFinalized && <Btn secondary onClick={() => setOpeningImport('payables')}><Upload size={14} /> Import Excel</Btn>}
+                  {inventorySpreadsheetImportEnabled && isLive && !isFinalized && <Btn secondary onClick={() => setOpeningImport('payables')}><Upload size={14} /> Import Excel</Btn>}
                   {!isFinalized && (
                     <Btn
                       secondary
@@ -994,7 +1131,8 @@ export default function Settings() {
                     <Package size={16} style={{display: 'inline', marginRight: 6, verticalAlign: 'text-bottom'}} />
                     Opening Inventory Lots & Serials ({draftStockLots.length})
                   </strong>
-                  {isLive && !isFinalized && <Btn secondary onClick={() => setOpeningImport('stock')}><Upload size={14} /> Import Excel</Btn>}
+                  {inventorySpreadsheetImportEnabled && isLive && !isFinalized && <Btn secondary onClick={() => setOpeningImport('stock')}><Upload size={14} /> Import Excel</Btn>}
+                  {inventorySpreadsheetImportEnabled && isLive && !isFinalized && <Btn secondary onClick={() => setOpeningProductImport(true)}><Upload size={14} /> Import product list</Btn>}
                   {!isFinalized && (
                     <Btn
                       secondary
@@ -1155,9 +1293,14 @@ export default function Settings() {
                     </table>
                   </div>
                 ) : (
-                  <p className="muted" style={{fontSize: '0.9rem'}}>
-                    No opening inventory entered. Stock will begin at 0 for all items.
-                  </p>
+                  <div className="opening-stock-empty">
+                    <Package size={24} aria-hidden="true" />
+                    <div><strong>Add the stock already in your shop</strong>
+                      <p>Use Import product list or create products in Inventory first. Then use Import Excel or Add stock lot here for opening quantities, costs before GST and serial numbers. Save draft before importing.</p>
+                      {!isFinalized && <Link className="text-link" href="/inventory/new">Create a product</Link>}
+                      {isFinalized && <p>Opening stock was finalized with zero units. Receive new stock through Purchases or use a documented stock adjustment where appropriate.</p>}
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -1208,7 +1351,7 @@ export default function Settings() {
                   <Btn secondary disabled={savingDraft} onClick={handleSaveDraft}>
                     <Save size={16} /> {savingDraft ? 'Saving draft…' : 'Save draft'}
                   </Btn>
-                  <Btn onClick={() => setFinalizeConfirm(true)}>
+                  <Btn onClick={() => {if (validateOpeningNumbers()) setFinalizeConfirm(true);}}>
                     <LockKeyhole size={16} /> Finalize opening setup
                   </Btn>
                 </div>
@@ -1216,10 +1359,9 @@ export default function Settings() {
 
               {!isFinalized && isLive && openingCustomers.length === 0 && openingProducts.length === 0 && (
                 <div style={{marginTop: 24, paddingTop: 16, borderTop: '1px solid #e5e7eb'}}>
-                  <h4>Quick Onboarding Option</h4>
+                  <h4>Sample setup for testing</h4>
                   <p className="muted" style={{marginBottom: 12}}>
-                    Want to test the full system with realistic computer store data? You can import sample master data
-                    (customers, suppliers, products with serials, services, templates, and opening draft balances).
+                    This adds sample customers, suppliers, products, services, templates and an opening draft to this company. Use it when you want a prepared test store. Enter your own rows above when setting up your real shop.
                   </p>
                   <Btn secondary onClick={importDemoMasterDataApi}>
                     <FileSpreadsheet size={16} /> Import sample master data & draft
@@ -1229,7 +1371,7 @@ export default function Settings() {
             </div>
           </Card>
 
-          <Card title="Opening balance policy (D-003)">
+          <Card title="How opening balances work">
             <ul className="plain-list body-pad">
               <li>
                 <strong>Draft:</strong> Editable at any time. Creates zero stock or ledger records until reviewed.
@@ -1261,7 +1403,7 @@ export default function Settings() {
                   <tr>
                     <th>Name</th>
                     <th>Email</th>
-                    <th>Role</th>
+                    <th>Account type</th>
                     <th>Access</th>
                   </tr>
                 </thead>
@@ -1271,9 +1413,13 @@ export default function Settings() {
                       <td>{companySession.user.name || 'Company User'}</td>
                       <td>{companySession.user.email}</td>
                       <td>
-                        <Badge>Operator</Badge>
+                        <Badge>Company user</Badge>
                       </td>
-                      <td>All company screens & master records</td>
+                      <td>
+                        <div>Company operations and master records</div>
+                        <small>Invoice corrections: {companySession.permissions?.invoiceCorrectionsAllowed ? 'Enabled' : 'Not enabled'}</small>
+                        <small style={{display: 'block'}}>Profit totals require a separate unlock.</small>
+                      </td>
                     </tr>
                   ) : (
                     <>
@@ -1298,6 +1444,11 @@ export default function Settings() {
                 </tbody>
               </table>
             </div>
+            {isLive && <div className="body-pad stack">
+              <p>Separate Owner, Manager and Staff roles are not configured. Company users share operational access; invoice corrections and profit totals have separate protection.</p>
+              <p className="muted">Invoice correction access is enabled by your system administrator. Refresh access after it changes.</p>
+              <Btn secondary onClick={() => void refreshMasterData()}>Refresh access</Btn>
+            </div>}
           </Card>
           <Card title="Security & permissions">
             <div className="body-pad">
@@ -1310,6 +1461,7 @@ export default function Settings() {
                 <li>Operator-approved account required before login.</li>
                 <li>Tenant identity derived exclusively from the verified server session.</li>
                 <li>Aggregate profit totals protected by a separate profit password.</li>
+                <li>Issued invoice corrections require an explicit account permission, checked by the server.</li>
               </ul>
             </div>
           </Card>
@@ -1368,7 +1520,7 @@ export default function Settings() {
               )}
             </div>
           </Card>
-          <Card title="Cloud & private storage configuration">
+          <Card title="Cloud & private storage configuration" unsavedScope="storage-settings">
             <div className="body-pad stack">
               <div className="notice">
                 Company logos, service repair photos, invoice PDFs, and warranty evidence are stored in secure private storage with authenticated access.
@@ -1414,7 +1566,7 @@ export default function Settings() {
                       <h4 style={{margin: 0}}>Custom Cloudinary Storage (Optional)</h4>
                       <small className="muted">Use your own Cloudinary account for complete data ownership and private storage.</small>
                     </div>
-                    <Btn secondary onClick={() => setShowCustomForm(!showCustomForm)}>
+                    <Btn secondary onClick={() => showCustomForm ? requestDiscardChanges(() => {setShowCustomForm(false); setCustomApiKey(''); setCustomCloudName(''); setCustomApiSecret(''); setStorageAccountPassword('');}, document.querySelector<HTMLElement>('[data-unsaved-scope="storage-settings"]')) : setShowCustomForm(true)}>
                       {showCustomForm ? 'Close form' : storageInfo?.isCustom ? 'Modify custom storage' : 'Connect custom account'}
                     </Btn>
                   </div>
@@ -1523,27 +1675,37 @@ export default function Settings() {
           </Card>
         </div>
       ) : (
-        <Card title="Activity & audit history">
+        <Card title="Activity & audit history" actions={isLive && <div className="actions"><Btn secondary disabled={auditLoading} onClick={() => setAuditRevision(value => value + 1)}>Refresh</Btn><Link className="btn secondary" href="/activity">View all activity</Link></div>}>
           <div className="timeline">
-            {(isLive && auditList.length > 0 ? auditList : state.audit).map((a: any) => (
+            {auditLoading && <p role="status">Loading activity history…</p>}
+            {auditError && <p role="alert" className="error">{auditError}</p>}
+            {(isLive ? auditList : state.audit).map((a: any) => (
               <div key={a._id || a.id}>
                 <strong>{a.action}</strong>
                 <p>{a.detail}</p>
                 {a.timestamp && (
-                  <small style={{color: '#6b7280'}}>{new Date(a.timestamp).toLocaleString('en-IN')}</small>
+                  <small style={{color: '#6b7280'}}>{new Date(a.timestamp).toLocaleString('en-IN', {timeZone: 'Asia/Kolkata'})}</small>
                 )}
               </div>
             ))}
-            {!(isLive && auditList.length > 0 ? auditList : state.audit).length && (
+            {!auditLoading && !auditError && !(isLive ? auditList : state.audit).length && (
               <p>No recorded changes yet. Update company details or add master records to see activity here.</p>
             )}
           </div>
         </Card>
       )}
 
-      {openingImport && !isFinalized &&
+      {inventorySpreadsheetImportEnabled && openingImport && !isFinalized &&
         <OpeningSpreadsheet kind={openingImport} cutoff={cutoffDate}
           onClose={() => setOpeningImport(null)} onAdd={addOpeningRows} />}
+      {inventorySpreadsheetImportEnabled && openingProductImport && isLive && !isFinalized &&
+        <OpeningProductImport openingFinalized={false} onClose={() => setOpeningProductImport(false)}
+          onApplied={() => {
+            // Refresh only the picker. Reloading the full opening setup here
+            // would overwrite cash, bank and other unsaved opening entries.
+            void fetchProductsPage({limit: 100}).then(page => setOpeningProducts(page.records))
+              .catch(() => notify('Products created. Reopen Opening setup to refresh the product list.'));
+          }} />}
       {finalizeConfirm && (
         <Modal title="Finalize opening balances?" onClose={() => setFinalizeConfirm(false)}>
           <div className="form-body stack">

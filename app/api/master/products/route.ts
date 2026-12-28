@@ -1,3 +1,4 @@
+import {timeOperation} from '@/server/request-timing';
 import {endpoint, requireIdentity, checkOrigin, jsonBody} from '@/server/auth';
 import {listProducts, createProduct} from '@/server/master-service';
 import {ProductInputSchema, PaginationQuerySchema} from '@/server/master-schema';
@@ -16,7 +17,7 @@ export async function GET(request: Request) {
       status: url.searchParams.get('status') || 'Active',
       stock: url.searchParams.get('stock') || undefined,
     });
-    return listProducts(identity, query);
+    return timeOperation('read', () => listProducts(identity, query));
   });
 }
 

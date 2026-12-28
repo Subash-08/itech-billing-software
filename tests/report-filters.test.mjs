@@ -29,6 +29,7 @@ test('non-GST report requires a nonempty invoice containing only non-GST lines',
 });
 
 test('payment selection is expressed against the current due', () => {
+  assert.deepEqual(invoiceReportFilter({tenantId: 'A', paymentStatus: 'Paid'}).isCancelled, {$ne: true});
   assert.equal(invoiceReportFilter({tenantId: 'A', paymentStatus: 'Paid'}).duePaise, 0);
   assert.deepEqual(invoiceReportFilter({tenantId: 'A', paymentStatus: 'Unpaid / partial'}).duePaise, {$gt: 0});
 });

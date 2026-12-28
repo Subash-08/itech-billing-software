@@ -1,7 +1,9 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {useEffect, useMemo, useRef, useState} from 'react';
-import {usePathname} from 'next/navigation';
-import Link from 'next/link';
+import {useStore} from './store';
+import Link from '@/components/workspace-navigation';
 import {Bell, CheckCheck, Clock3} from 'lucide-react';
 
 type AttentionItem = {
@@ -40,20 +42,35 @@ export default function AttentionMenu() {
   const [marking, setMarking] = useState(false);
   const [more, setMore] = useState(false);
   const [revision, setRevision] = useState(0);
-  const path = usePathname();
+  const {isLive, companySession} = useStore();
   const root = useRef<HTMLDivElement>(null);
+  const loadedContext = useRef('');
 
   useEffect(() => {
+    const context = JSON.stringify([isLive, companySession?.tenantId, companySession?.user?.email, companySession?.profitUnlocked]);
+    const contextChanged = loadedContext.current !== context;
+    loadedContext.current = context;
+    if (contextChanged) {
+      setItems([]);
+      setMore(false);
+      setError('');
+      setLoading(isLive);
+    }
+    if (!isLive) return;
     let active = true;
     let inFlight = false;
+    let lastLoadedAt = 0;
+    let pendingRefresh = false;
     async function refresh() {
-      if (inFlight || document.visibilityState === 'hidden') return;
+      if (!active || inFlight || document.visibilityState === 'hidden') return;
+      pendingRefresh = false;
       inFlight = true;
       try {
         const response = await fetch('/api/company/attention', {cache: 'no-store'});
         const data = await response.json();
         if (!response.ok) throw new Error('Could not check reminders.');
         if (active) {
+          lastLoadedAt = Date.now();
           setItems(data.items || []);
           setMore(!!data.hasMore);
           setError('');
@@ -62,22 +79,33 @@ export default function AttentionMenu() {
         if (active) setError(e instanceof Error ? e.message : 'Could not check reminders.');
       } finally {
         inFlight = false;
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          if (pendingRefresh) void refresh();
+        }
       }
     }
+    const refreshIfStale = () => {
+      if (pendingRefresh || Date.now() - lastLoadedAt >= 60_000) void refresh();
+    };
+    const refreshAfterMutation = () => {
+      if (inFlight || document.visibilityState === 'hidden') pendingRefresh = true;
+      else void refresh();
+    };
     void refresh();
     const timer = setInterval(refresh, 60000);
-    window.addEventListener('focus', refresh);
-    window.addEventListener('itech:attention-refresh', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refreshIfStale);
+    window.addEventListener('itech:attention-refresh', refreshAfterMutation);
+    document.addEventListener('visibilitychange', refreshIfStale);
     return () => {
       active = false;
+      // Let the read settle; active guards discard superseded responses.
       clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener('itech:attention-refresh', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refreshIfStale);
+      window.removeEventListener('itech:attention-refresh', refreshAfterMutation);
+      document.removeEventListener('visibilitychange', refreshIfStale);
     };
-  }, [path, revision]);
+  }, [isLive, companySession?.tenantId, companySession?.user?.email, companySession?.profitUnlocked, revision]);
 
   useEffect(() => {
     function outside(e: MouseEvent) {

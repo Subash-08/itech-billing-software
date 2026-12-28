@@ -1,15 +1,22 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {requestDiscardChanges} from './unsaved-changes';
+import {isNonGstInvoice} from '@/lib/invoice-numbering';
+import InvoiceAdjustmentSummary from './invoice-adjustment-summary';
+import {mapInvoiceFromApi} from '@/lib/mappers';
+
 import ReferenceInvoice from './reference-invoice';
 import {amountWords} from '@/lib/amount-words';
-import {useRef, useState} from 'react';
-import Link from 'next/link';
+import {useEffect, useRef, useState} from 'react';
+import Link from '@/components/workspace-navigation';
 import {Copy, Pencil, Printer, ArrowUp, ArrowDown, Check, FileText, Plus} from 'lucide-react';
-import {InvoiceTemplate, templateFields, extensionSeed} from '@/lib/extensions';
+import {InvoiceTemplate, templateFields, extensionSeed, nonGstInvoiceTemplate, isNonGstTemplate} from '@/lib/extensions';
 import {Bill, uid, money, totals, lineTotal, invoiceDiscountSummary, dateLabel, paid, balance} from '@/lib/domain';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, Badge} from './ui';
 
-export function TemplateInvoice({
+function OriginalTemplateInvoice({
   bill,
   supplier,
   templateId,
@@ -38,7 +45,7 @@ export function TemplateInvoice({
   const isDraft = bill.status === 'Draft';
   const documentNumber = (bill as any).invoiceNumber || (bill as any).quotationNumber || (bill as any).purchaseNumber || bill.id;
   const sum = totals(bill),
-    cols = t.columns.filter((c) => c.show);
+    cols = t.columns.filter((c) => c.show && !(bill.isCustomerPrintCopy && c.id === 'discount'));
   const discounts = invoiceDiscountSummary(bill);
   const showDiscounts = !supplier && bill.kind !== 'Quotation' && f.invoiceDiscount !== false && Boolean(discounts.items || discounts.invoice);
   const itemContentUnits = bill.lines.reduce((total, line) => {
@@ -71,13 +78,14 @@ export function TemplateInvoice({
   return (
     <div className="print-area">
       <article
-        className={`invoice-paper template-paper ${isDraft ? 'draft-document' : ''} ${t.borders ? '' : 'no-borders'} ${t.striped ? 'striped' : ''} ${
+        className={`invoice-paper template-paper ${bill.status === 'Cancelled' ? 'cancelled-invoice-paper' : ''} ${isDraft ? 'draft-document' : ''} ${t.borders ? '' : 'no-borders'} ${t.striped ? 'striped' : ''} ${
           t.orientation
         }`}
         style={{'--invoice-accent': t.accent, '--invoice-font': t.fontSize + 'px'} as React.CSSProperties}
       >
         <div className="invoice-top">
           <h2>
+            {bill.status === 'Cancelled' && 'CANCELLED · '}
             {isDraft && !supplier
               ? bill.kind === 'Quotation' ? 'Draft Quotation' : 'Draft Invoice'
               : supplier
@@ -224,8 +232,8 @@ export function TemplateInvoice({
                     </tr>
                   </>
                 ))}
-              {showDiscounts && discounts.items > 0 && <tr><td colSpan={Math.max(1, cols.length - 1)}>Item discounts (before GST)</td>{cols.length > 1 && <td>{money(-discounts.items / 100)}</td>}</tr>}
-              {showDiscounts && discounts.invoice > 0 && <tr><td colSpan={Math.max(1, cols.length - 1)}>{bill.discountLabel || 'Invoice discount (before GST)'}</td>{cols.length > 1 && <td>{money(-discounts.invoice / 100)}</td>}</tr>}
+              {showDiscounts && discounts.items > 0 && <tr><td colSpan={Math.max(1, cols.length - 1)}>{isNonGstInvoice(bill.lines) ? 'Item discounts' : 'Item discounts (before GST)' }</td>{cols.length > 1 && <td>{money(-discounts.items / 100)}</td>}</tr>}
+              {showDiscounts && discounts.invoice > 0 && <tr><td colSpan={Math.max(1, cols.length - 1)}>{bill.discountLabel || (isNonGstInvoice(bill.lines) ? 'Invoice discount' : 'Invoice discount (before GST)')}</td>{cols.length > 1 && <td>{money(-discounts.invoice / 100)}</td>}</tr>}
               {!!bill.roundOff && <tr><td colSpan={cols.length}>Round off · {money(bill.roundOff)}</td></tr>}
               {f.grandTotal && (
                 <tr className="invoice-total">
@@ -341,35 +349,73 @@ export function TemplateInvoice({
   );
 }
 
-export function PrintDialog({bills, onClose}: {bills: Bill[]; onClose: () => void}) {
-  const {state, notify} = useStore();
+export function TemplateInvoice(props: Parameters<typeof OriginalTemplateInvoice>[0]) {
+  const bill = props.bill.customerPrintBill || props.bill;
+  return <><OriginalTemplateInvoice {...props} bill={bill} />{!props.supplier && bill.kind !== 'Quotation' && <InvoiceAdjustmentSummary bill={bill} />}</>;
+}
+
+export function PrintDialog({bills, onClose, initialLayout = ''}: {bills: Bill[]; onClose: () => void; initialLayout?: string}) {
+  const {state, notify, isLive} = useStore();
   const [busy, setBusy] = useState(false);
+  const [readyBills, setReadyBills] = useState(bills);
+  const [originalForAudit, setOriginalForAudit] = useState(false);
+  const [loadingRecords, setLoadingRecords] = useState(() => isLive && bills.some(bill => bill.kind !== 'Quotation' && bill.status !== 'Draft' && !bill.invoiceAdjustmentSummary?.recordsLoaded));
+  const [recordError, setRecordError] = useState('');
+  useEffect(() => {
+    let active = true;
+    const missing = isLive ? bills.filter(bill => bill.kind !== 'Quotation' && bill.status !== 'Draft' && !bill.invoiceAdjustmentSummary?.recordsLoaded) : [];
+    if (!missing.length) {setReadyBills(bills); setLoadingRecords(false); setRecordError(''); return;}
+    setLoadingRecords(true); setRecordError('');
+    void (async () => {
+      const fresh = new Map<string, Bill>();
+      for (let start = 0; start < missing.length; start += 5) {
+        await Promise.all(missing.slice(start, start + 5).map(async bill => {
+          const response = await fetch('/api/sales/invoices/' + encodeURIComponent(bill.id) + '?view=invoice', {cache: 'no-store'});
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'Could not load invoice adjustment records.');
+          fresh.set(bill.id, mapInvoiceFromApi(data.invoice) as Bill);
+        }));
+      }
+      if (active) setReadyBills(bills.map(bill => fresh.get(bill.id) || bill));
+    })().catch(error => {if (active) setRecordError(error instanceof Error ? error.message : 'Could not load adjustments.');})
+      .finally(() => {if (active) setLoadingRecords(false);});
+    return () => {active = false;};
+  }, [bills, isLive]);
+  const printableBills = readyBills.map(bill => originalForAudit ? {...bill, customerPrintBill: undefined} : bill.customerPrintBill || bill);
   const previewRefs = useRef(new Map<string, HTMLDivElement>());
-  const activeTemplates = state.templates.filter((candidate) => candidate.status !== 'Archived');
-  const initialTemplateId =
-    activeTemplates.find((candidate) => candidate.id === bills[0]?.templateId)?.id ||
-    activeTemplates.find((candidate) => candidate.id === state.defaultTemplateId)?.id ||
-    activeTemplates[0]?.id ||
-    '';
-  const [templateId, setTemplateId] = useState(initialTemplateId);
-  const template = activeTemplates.find((candidate) => candidate.id === templateId);
+  const activeTemplates = state.templates.filter((candidate) => candidate.status !== 'Archived' && (!isNonGstTemplate(candidate) || readyBills.every(bill => isNonGstInvoice(bill.lines))));
+  const [templateId, setTemplateId] = useState(initialLayout);
+  const selectedTemplate = activeTemplates.find(candidate => candidate.id === templateId);
+  const savedTemplate = (bill: Bill) => bill.templateSnapshot ||
+    state.templates.find(candidate => candidate.id === bill.templateId) ||
+    activeTemplates.find(candidate => candidate.id === state.defaultTemplateId) || activeTemplates[0];
+  const templateFor = (bill: Bill) => {
+    // Preserve a Non-GST document's saved layout when a mixed batch is exported.
+    const saved = savedTemplate(bill);
+    if (isNonGstInvoice(bill.lines) && isNonGstTemplate(saved)) return saved;
+    return selectedTemplate || saved;
+  };
+  const template = printableBills.length ? templateFor(printableBills[0]) : undefined;
+  const canPrint = printableBills.length > 0 && printableBills.every(bill => Boolean(templateFor(bill)));
 
   async function download() {
     setBusy(true);
     try {
       const e = await import('@/lib/exports');
-      if (!template) throw new Error('Select an active print template.');
-      const entries = bills.map((bill) => {
+      if (!canPrint) throw new Error('Select an active print template.');
+      if (loadingRecords || recordError) throw new Error(recordError || 'Wait for the invoice records to load.');
+      const entries = printableBills.map((bill) => {
         const wrapper = previewRefs.current.get(bill.id);
         const element = wrapper?.querySelector<HTMLElement>('.invoice-paper');
         if (!element) throw new Error(`Preview for ${bill.id} is not ready. Wait for it to appear and try again.`);
-        return {name: (bill as any).invoiceNumber || (bill as any).quotationNumber || bill.id, element, template};
+        const number = (bill as any).invoiceNumber || (bill as any).quotationNumber || bill.id;
+        const name = bill.status === 'Cancelled' ? number + '-CANCELLED-' + bill.id : number;
+        return {name, element, template: templateFor(bill)!, adjustmentSummary: bill.invoiceAdjustmentSummary};
       });
-      const firstName = (bills[0] as any).invoiceNumber || (bills[0] as any).quotationNumber || bills[0].id;
       e.downloadBytes(
-        bills.length === 1 ? firstName + '.pdf' : 'invoices.zip',
+        bills.length === 1 ? entries[0].name + '.pdf' : 'invoices.zip',
         bills.length === 1
-          ? await e.invoicePreviewPdfBytes(entries[0].element, template)
+          ? await e.invoicePreviewPdfBytes(entries[0].element, entries[0].template, entries[0].adjustmentSummary)
           : await e.invoicePreviewZipBytes(entries),
         bills.length === 1 ? 'application/pdf' : 'application/zip'
       );
@@ -384,8 +430,8 @@ export function PrintDialog({bills, onClose}: {bills: Bill[]; onClose: () => voi
     <Modal title="Print documents" onClose={onClose} wide>
       <div className="toolbar screen-only">
         <Field label="Print template">
-          <select value={templateId} onChange={(e) => setTemplateId(e.target.value)} disabled={!activeTemplates.length}>
-            {!activeTemplates.length && <option value="">No active templates</option>}
+          <select value={selectedTemplate?.id || ''} onChange={(e) => setTemplateId(e.target.value)}>
+            <option value="">Saved invoice layouts</option>
             {activeTemplates.map((t) => (
               <option value={t.id} key={t.id}>
                 {t.name}
@@ -393,6 +439,11 @@ export function PrintDialog({bills, onClose}: {bills: Bill[]; onClose: () => voi
             ))}
           </select>
         </Field>
+        {readyBills.some(bill => bill.invoiceAdjustmentSummary?.hasAdjustments) && <Field label="Document copy">
+          <select value={originalForAudit ? 'original' : 'customer'} onChange={event => setOriginalForAudit(event.target.value === 'original')}>
+            <option value="customer">Customer copy · current prices</option><option value="original">Original and adjustment history · audit</option>
+          </select>
+        </Field>}
         {template && <span>{template.paper} · {template.orientation} · {bills.length} document(s)</span>}
         <Link className="text-link" href="/templates" onClick={onClose}>
           Edit templates
@@ -400,10 +451,12 @@ export function PrintDialog({bills, onClose}: {bills: Bill[]; onClose: () => voi
       </div>
       <p className="notice screen-only">
         The selected template changes this print or download only. Issued document numbers, parties, items, tax and payment
-        snapshots remain unchanged.
+        snapshots remain unchanged. GST-adjusted customer copies use current prices; the original and history remain available for audit.
       </p>
+      {loadingRecords && <p className="notice screen-only">Loading invoice adjustment records…</p>}
+      {recordError && <p role="alert" className="notice screen-only">{recordError} Close and retry before downloading.</p>}
       <div className="batch-print">
-        {template && bills.map((b) => (
+        {canPrint && printableBills.map((b) => (
           <div
             key={b.id}
             ref={(node) => {
@@ -411,20 +464,20 @@ export function PrintDialog({bills, onClose}: {bills: Bill[]; onClose: () => voi
               else previewRefs.current.delete(b.id);
             }}
           >
-            <TemplateInvoice bill={b} template={template} />
+            <TemplateInvoice bill={b} template={templateFor(b)} />
           </div>
         ))}
-        {!template && <div className="notice">Create or restore an active invoice template before printing.</div>}
+        {!canPrint && <div className="notice">Create or restore an active invoice template before printing.</div>}
       </div>
       <div className="form-actions">
         <Btn secondary onClick={onClose}>
           Cancel
         </Btn>
-        <Btn disabled={busy || !template} onClick={download}>
+        <Btn disabled={busy || !canPrint || loadingRecords || Boolean(recordError)} onClick={download}>
           {busy ? 'Preparing…' : bills.length === 1 ? 'Download PDF' : 'Download ZIP'}
         </Btn>
         <Btn
-          disabled={!template}
+          disabled={!canPrint || loadingRecords || Boolean(recordError)}
           onClick={() => {
             if (!template) return;
             const style = document.createElement('style');
@@ -548,10 +601,7 @@ export default function Templates() {
             <>
               <Btn
                 secondary
-                onClick={() => {
-                  setEditing(null);
-                  setIsNew(false);
-                }}
+                onClick={() => requestDiscardChanges(() => {setEditing(null); setIsNew(false);}, document.querySelector<HTMLElement>('[data-unsaved-scope="template-editor"]'))}
               >
                 Cancel changes
               </Btn>
@@ -561,16 +611,16 @@ export default function Templates() {
               </Btn>
             </>
           ) : (
-            <Btn onClick={handleNewTemplate}>
-              <Plus size={16} />
-              New template
-            </Btn>
+            <>
+              {!state.templates.some(t => isNonGstTemplate(t) && t.status !== 'Archived') && <Btn secondary onClick={() => {setIsNew(true); setEditing(nonGstInvoiceTemplate());}}><Plus size={16} /> Non-GST template</Btn>}
+              <Btn onClick={handleNewTemplate}><Plus size={16} /> New template</Btn>
+            </>
           )
         }
       />
 
       {editing ? (
-        <div className="template-editor">
+        <div className="template-editor" data-unsaved-scope="template-editor">
           <div className="stack">
             <Card title="Template settings">
               <div className="form-body stack">

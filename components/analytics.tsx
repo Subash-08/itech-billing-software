@@ -1,7 +1,7 @@
 'use client';
 import {businessDate} from '@/lib/business-date';
 import {useState} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {useStore} from './store';
 import {roundedTotal,money,shortMoney,balance,available,paid} from '@/lib/domain';
 import {nextDate} from '@/lib/closing';

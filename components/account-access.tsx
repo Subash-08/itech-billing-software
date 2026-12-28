@@ -1,10 +1,18 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {useState, useEffect} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
+import {useRouter, useSearchParams} from 'next/navigation';
+import {safeLiveReturn} from '@/lib/workspace-mode';
+import {markChangesSaved} from './unsaved-changes';
 import {PageHead, Card, Field, Btn} from './ui';
 import {useStore} from './store';
 
 export default function AccountAccess() {
+  const router = useRouter();
+  const search = useSearchParams();
+  const returnTo = safeLiveReturn(search.get('next'));
   const {isLive, companySession, refreshMasterData} = useStore();
   const [signup, setSignup] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -26,7 +34,7 @@ export default function AccountAccess() {
     <>
       <PageHead
         title="Company account"
-        description="Backend foundation: each company has its own approved account, private files, and isolated database records."
+        description="Sign in to manage your shop, or try the demo with sample data."
       />
       <div className="notice">
         {isLive ? (
@@ -35,12 +43,12 @@ export default function AccountAccess() {
           </span>
         ) : (
           <span>
-            Operating in demonstration mode. Sign in to an approved company account to load and persist live master data.
+            Sign in to open your company records. You can also try the demo without an account.
           </span>
         )}
       </div>
       <Card title={loggedIn ? 'Account session' : signup ? 'Register your company' : 'Sign in'}>
-        <form
+        <form data-unsaved-scope="account-sign-in"
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
@@ -59,6 +67,8 @@ export default function AccountAccess() {
                 setMessage('Signed in to ' + (result.user?.companyName || 'your company') + '. Master data loaded.');
                 setLoggedIn(true);
                 await refreshMasterData();
+                markChangesSaved('[data-unsaved-scope="account-sign-in"]');
+                router.replace(returnTo);
               }
               setForm((f) => ({...f, password: '', profitPassword: ''}));
             } catch (error) {
@@ -76,6 +86,7 @@ export default function AccountAccess() {
                   {companySession?.user?.email || form.email})
                 </p>
                 <p className="muted">Company: {companySession?.company?.name || 'Your Company'}</p>
+                <Link className="btn" href={returnTo}>Open live shop</Link>
               </div>
             ) : (
               <>
@@ -173,8 +184,8 @@ export default function AccountAccess() {
                 </Btn>
               </>
             )}
-            <Link className="btn secondary" href="/">
-              Return to demo
+            <Link className="btn secondary" href="/demo">
+              Try demo without login
             </Link>
           </div>
         </form>

@@ -1,6 +1,8 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {useEffect, useRef, useState} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {planSupplierSettlement, SupplierBillTarget} from '@/lib/supplier-payment-plan';
 import {money} from '@/lib/domain';
 import {useStore} from './store';

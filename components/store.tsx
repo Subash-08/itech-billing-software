@@ -1,7 +1,13 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {createStartupSessionRead} from '@/lib/startup-session';
 import {createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode} from 'react';
 import {businessDate} from '@/lib/business-date';
 import {useBusinessDate} from './use-business-date';
+import Link from '@/components/workspace-navigation';
+import {usePathname} from 'next/navigation';
+import {isDemoPath} from '@/lib/workspace-mode';
 import {LoadingSkeleton} from './loading-skeleton';
 import {seed} from '@/lib/seed';
 import {State, Customer, Supplier, Product, Bill, Reservation, Enquiry} from '@/lib/domain';
@@ -37,6 +43,8 @@ export type CompanySession = {
   profitUnlocked?: boolean;
   profitUnlockedUntil?: string;
   businessDataMode?: 'live' | 'demo-imported';
+  accessModel?: 'SharedCompanyOperations';
+  permissions?: {invoiceCorrectionsAllowed: boolean};
 };
 
 export type PaginationResult<T> = {
@@ -153,14 +161,14 @@ type Store = {
   cancelQuotationApi: (id: string, version?: number, reason?: string) => Promise<{success: boolean; error?: string}>;
   reopenQuotationApi: (id: string, version?: number, validUntil?: string) => Promise<{success: boolean; error?: string}>;
   convertQuotationApi: (id: string, version?: number, invoiceDate?: string) => Promise<{success: boolean; draft?: any; error?: string}>;
-  fetchQuotationsPage: (query?: {page?: number; limit?: number; customerId?: string; status?: string; search?: string; dateFrom?: string; dateTo?: string}) => Promise<PaginationResult<Bill>>;
+  fetchQuotationsPage: (query?: {view?: 'list'; page?: number; limit?: number; customerId?: string; status?: string; search?: string; dateFrom?: string; dateTo?: string}) => Promise<PaginationResult<Bill>>;
   fetchQuotationDetailApi: (id: string) => Promise<{quotation: any}>;
 
   saveInvoiceDraftApi: (inv: any, existingId?: string, version?: number) => Promise<{success: boolean; draft?: any; error?: string}>;
   cancelInvoiceDraftApi: (id: string, version?: number, reason?: string) => Promise<{success: boolean; error?: string}>;
   issueInvoiceApi: (id: string, payload: any) => Promise<{success: boolean; invoice?: any; error?: string}>;
-  fetchInvoicesPage: (query?: {page?: number; limit?: number; customerId?: string; status?: string; search?: string; dateFrom?: string; dateTo?: string; hasDue?: boolean; paymentStatus?: string; businessCategory?: string; taxMode?: string}) => Promise<PaginationResult<Bill>>;
-  fetchInvoiceDetailApi: (id: string) => Promise<{invoice: any}>;
+  fetchInvoicesPage: (query?: {view?: 'list'; cursor?: string; page?: number; limit?: number; customerId?: string; status?: string; search?: string; dateFrom?: string; dateTo?: string; hasDue?: boolean; paymentStatus?: string; businessCategory?: string; taxMode?: string}) => Promise<PaginationResult<Bill> & {nextCursor?: string | null}>;
+  fetchInvoiceDetailApi: (id: string, view?: 'workspace' | 'invoice') => Promise<{invoice: any; receipts?: any[]}>;
 
   fetchReservationsPage: (query?: {page?: number; limit?: number; customerId?: string; productId?: string; status?: string; search?: string; dateFrom?: string; dateTo?: string}) => Promise<PaginationResult<Reservation>>;
   createReservationApi: (payload: any) => Promise<{success: boolean; reservation?: any; error?: string}>;
@@ -201,19 +209,21 @@ function emptyLiveState(): State {
 const Context = createContext<Store | null>(null);
 
 export function StoreProvider({children}: {children: ReactNode}) {
+  const pathname = usePathname();
+  const demoMode = isDemoPath(pathname);
   useBusinessDate();
   const [state, setState] = useState<State>(() => structuredClone(seed));
   const [clientReady, setClientReady] = useState(false);
   useEffect(() => {
     try {
-      const saved = localStorage.getItem('itech_demo_state_v1');
+      const saved = demoMode ? localStorage.getItem('itech_demo_state_v1') : null;
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && Array.isArray(parsed.purchases)) setState(parsed);
       }
     } catch {}
     setClientReady(true);
-  }, []);
+  }, [demoMode]);
   const [role, setRole] = useState('Staff');
   const [toast, setToast] = useState('');
   const [isLive, setIsLive] = useState(false);
@@ -241,10 +251,33 @@ export function StoreProvider({children}: {children: ReactNode}) {
   }, [companySession?.profitUnlocked, companySession?.profitUnlockedUntil, setProfitUnlocked]);
   const [openingStatus, setOpeningStatus] = useState<OpeningStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState('');
+  const [bootstrapErrorBlocking, setBootstrapErrorBlocking] = useState(true);
+  const workspaceReady = useRef(false);
+  const [readStartupSession] = useState(() => createStartupSessionRead(fetch));
+  // A completed refresh invalidates dependent page reads, not unrelated UI updates.
+  const [dataRevision, setDataRevision] = useState(0);
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshRequest = useRef(0);
   const sessionTenant = useRef<string | null>(null);
+  useEffect(() => {
+    if (demoMode) return;
+    const expired = () => {
+      refreshRequest.current += 1;
+      sessionTenant.current = null;
+      workspaceReady.current = false;
+      setIsLive(false);
+      setCompanySession(null);
+      setOpeningStatus(null);
+      setRole('Staff');
+      setState(emptyLiveState());
+      setIsLoading(false);
+    };
+    window.addEventListener('itech:session-expired', expired);
+    return () => window.removeEventListener('itech:session-expired', expired);
+  }, [demoMode]);
+
   const notify = useCallback((s: string) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(s);
@@ -270,34 +303,46 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  const refreshMasterData = useCallback(async () => {
+  const refreshMasterData = useCallback(async (startup = false) => {
+    if (demoMode) {setIsLoading(false); return;}
+
     refreshRequest.current += 1;
     const requestId = refreshRequest.current;
     const current = () => refreshRequest.current === requestId;
     // Shared startup reads settle normally. Invalidation prevents stale writes,
     // including React Strict Mode cleanup, without aborting fetch body streams.
     const options = {cache: 'no-store' as const};
+    let canRetainWorkspace = false;
     try {
       setIsLoading(true);
-      const meRes = await fetch('/api/auth/me', options);
+      const meRes = await (startup ? readStartupSession() : fetch('/api/auth/me', options));
       if (!current()) return;
       if (!meRes.ok) {
-        if (meRes.status !== 401 && meRes.status !== 403) throw new Error('Could not check your company account. Please retry.');
+        if (meRes.status !== 401) {
+          const reference = meRes.headers.get('X-Request-ID');
+          if (meRes.status === 403) throw new Error('Company access needs approval or has been disabled. Contact your account administrator, then retry.');
+          throw new Error(`Could not check your company account (HTTP ${meRes.status}). Please retry.${reference ? ` Reference ${reference}` : ''}`);
+        }
         sessionTenant.current = null;
+        workspaceReady.current = false;
         setIsLive(false);
-        setState(structuredClone(seed));
+        setState(emptyLiveState());
         setBusinessDataMode('demo-only');
         setCompanySession(null);
         setOpeningStatus(null);
         setRole('Staff');
+        setBootstrapError('');
         setIsLoading(false);
         return;
       }
       const meData = await meRes.json();
       if (!current()) return;
       const tenantId = typeof meData.tenantId === 'string' ? meData.tenantId : null;
+      if (!tenantId) throw new Error('The account response is incomplete. Please retry.');
+      canRetainWorkspace = workspaceReady.current && sessionTenant.current === tenantId;
       // Retain data only when the authenticated company is unchanged.
       if (!tenantId || sessionTenant.current !== tenantId) {
+        workspaceReady.current = false;
         setState(emptyLiveState());
         setOpeningStatus(null);
       }
@@ -320,8 +365,6 @@ export function StoreProvider({children}: {children: ReactNode}) {
           return null;
         }
       };
-      const purchasesPromise = loadOptional('/api/purchases?limit=50');
-      const paymentsPromise = loadOptional('/api/purchases/payments?limit=50');
       const bootRes = await fetch('/api/master/bootstrap', options);
       if (!current()) return;
       if (!bootRes.ok) {
@@ -331,6 +374,8 @@ export function StoreProvider({children}: {children: ReactNode}) {
       if (!current()) return;
 
       setOpeningStatus(boot.opening || boot.openingStatus || null);
+      workspaceReady.current = true;
+      setBootstrapError('');
 
       // Hydrate state with canonical mapped master records from backend
       setState((prev) => ({
@@ -363,6 +408,15 @@ export function StoreProvider({children}: {children: ReactNode}) {
         })),
       }));
 
+      if (canRetainWorkspace) setDataRevision(revision => revision + 1);
+      if (canRetainWorkspace) window.dispatchEvent(new Event('itech:attention-refresh'));
+
+      // Start compatibility reads after core data, so they do not compete with bootstrap.
+      const purchasesPromise = loadOptional('/api/purchases?limit=50');
+      const paymentsPromise = loadOptional('/api/purchases/payments?limit=50');
+
+      // Core workspace is ready. Compatibility snapshots settle independently.
+      setIsLoading(false);
       // Hydrate Phase 3 purchases and payments
       try {
         const [purData, payData] = await Promise.all([purchasesPromise, paymentsPromise]);
@@ -385,25 +439,27 @@ export function StoreProvider({children}: {children: ReactNode}) {
       }
     } catch (err) {
       if (current()) {
-        console.error('Failed to bootstrap master data:', err);
-        notify(err instanceof Error ? err.message : 'Could not refresh workspace data. Please retry.');
+        const message = err instanceof Error ? err.message : 'Could not refresh workspace data. Please retry.';
+        setBootstrapErrorBlocking(!canRetainWorkspace);
+        setBootstrapError(message);
+        notify(message);
       }
     } finally {
       if (current()) setIsLoading(false);
     }
-  }, [notify]);
+  }, [notify, readStartupSession, demoMode]);
 
   useEffect(() => {
-    refreshMasterData();
+    void refreshMasterData(true);
   }, [refreshMasterData]);
 
   useEffect(() => {
-    if (clientReady && !isLoading && !isLive && typeof window !== 'undefined') {
+    if (demoMode && clientReady && !isLoading && !isLive && !bootstrapError && typeof window !== 'undefined') {
       try {
         localStorage.setItem('itech_demo_state_v1', JSON.stringify(state));
       } catch {}
     }
-  }, [state, isLive, clientReady, isLoading]);
+  }, [state, isLive, clientReady, isLoading, bootstrapError, demoMode]);
 
   function resetDemoData() {
     if (typeof window !== 'undefined') {
@@ -412,33 +468,14 @@ export function StoreProvider({children}: {children: ReactNode}) {
       } catch {}
     }
     setState(structuredClone(seed));
+    setRole('Staff');
+    setCompanySession(null);
     notify('Demo workspace reset to initial seed data.');
   }
 
   async function loginAsLiveCompany() {
-    try {
-      setIsLoading(true);
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Origin: typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000',
-        },
-        body: JSON.stringify({email: 'test@gmail.com', password: 'Password123!'}),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.message || data.error || 'Failed to sign in.');
-      }
-      await refreshMasterData();
-      notify('Signed in to the live company account. Complete Shop details before recording business activity.');
-      return true;
-    } catch (e: any) {
-      notify(e.message || 'Could not sign in to live company.');
-      return false;
-    } finally {
-      setIsLoading(false);
-    }
+    window.location.assign('/account');
+    return false;
   }
 
   // --- API Mutators for Live Mode ---
@@ -551,13 +588,20 @@ export function StoreProvider({children}: {children: ReactNode}) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to save customer.');
-      await refreshMasterData();
+      const customer = mapCustomerFromApi(data.customer || data);
+      // The saved record is canonical; do not block the form on unrelated reads.
+      if (sessionTenant.current === companySession?.tenantId) {
+        setState(previous => ({...previous, customers: previous.customers.some(item => item.id === customer.id)
+          ? previous.customers.map(item => item.id === customer.id ? customer : item)
+          : [...previous.customers, customer]}));
+        void refreshMasterData();
+      }
       if (data.warning) {
         notify(data.warning);
       } else {
         notify('Customer saved.');
       }
-      return {success: true, warning: data.warning, customer: mapCustomerFromApi(data.customer || data)};
+      return {success: true, warning: data.warning, customer};
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Error saving customer.');
       return {success: false};
@@ -960,7 +1004,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
 
   const fetchOpeningDraftApi = useCallback(async () => {
     try {
-      const res = await fetch('/api/master/opening');
+      const res = await fetch('/api/master/opening', {cache: 'no-store'});
       const data = await res.json();
       if (res.ok) {
         return data.opening || data.draft || data;
@@ -1633,14 +1677,14 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchPurchaseDetailApi(id: string) {
+  const fetchPurchaseDetailApi = useCallback(async (id: string) => {
     const res = await fetch(`/api/purchases/${id}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load purchase details.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchSupplierStatementApi(supplierId: string, params: any = {}) {
+  const fetchSupplierStatementApi = useCallback(async (supplierId: string, params: any = {}) => {
     const p = new URLSearchParams();
     if (params.page) p.set('page', String(params.page));
     if (params.limit) p.set('limit', String(params.limit));
@@ -1651,9 +1695,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load statement.');
     return {...data, entries: data.entries || data.items || []};
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchSupplierPayablesApi(supplierId: string, query: any = {}) {
+  const fetchSupplierPayablesApi = useCallback(async (supplierId: string, query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1661,9 +1705,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load payables.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchSupplierAdvancesApi(supplierId: string, query: any = {}) {
+  const fetchSupplierAdvancesApi = useCallback(async (supplierId: string, query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1671,9 +1715,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load advances.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchInventoryLotsApi(query: any = {}) {
+  const fetchInventoryLotsApi = useCallback(async (query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1683,9 +1727,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load stock lots.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchInventorySerialsApi(query: any = {}) {
+  const fetchInventorySerialsApi = useCallback(async (query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1697,9 +1741,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load serials.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchInventoryMovementsApi(query: any = {}) {
+  const fetchInventoryMovementsApi = useCallback(async (query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1711,9 +1755,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load stock movements.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchPurchasesPage(query: {
+  const fetchPurchasesPage = useCallback(async (query: {
     page?: number;
     limit?: number;
     hasDue?: boolean;
@@ -1727,7 +1771,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     dateFrom?: string;
     dateTo?: string;
     search?: string;
-  } = {}) {
+  } = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1751,7 +1795,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
   async function issueSupplierCreditNoteApi(payload: any) {
     if (!isLive) return {success: true};
@@ -1775,7 +1819,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchPurchaseReceiptsApi(id: string, query: any = {}) {
+  const fetchPurchaseReceiptsApi = useCallback(async (id: string, query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1783,9 +1827,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load receipts.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchPurchaseAllocationsApi(id: string, query: any = {}) {
+  const fetchPurchaseAllocationsApi = useCallback(async (id: string, query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1793,9 +1837,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load allocations.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchPurchaseReturnsApi(id: string, query: any = {}) {
+  const fetchPurchaseReturnsApi = useCallback(async (id: string, query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1803,9 +1847,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load returns.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchPurchaseCreditNotesApi(id: string, query: any = {}) {
+  const fetchPurchaseCreditNotesApi = useCallback(async (id: string, query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1813,9 +1857,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load credit notes.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchAuditHistoryApi(query: any = {}) {
+  const fetchAuditHistoryApi = useCallback(async (query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1825,7 +1869,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load audit history.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
   // Phase 4: Sales, Quotations & Stock Holds Live API methods
   async function saveQuotationApi(payload: any, existingId?: string, version?: number) {
@@ -1934,7 +1978,8 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchQuotationsPage(query: {
+  const fetchQuotationsPage = useCallback(async (query: {
+    view?: 'list';
     page?: number;
     limit?: number;
     customerId?: string;
@@ -1942,7 +1987,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     search?: string;
     dateFrom?: string;
     dateTo?: string;
-  } = {}) {
+  } = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -1951,6 +1996,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     if (query.search) p.set('q', query.search);
     if (query.dateFrom) p.set('dateFrom', query.dateFrom);
     if (query.dateTo) p.set('dateTo', query.dateTo);
+    if (query.view) p.set('view', query.view);
     const res = await fetch(`/api/sales/quotations?${p.toString()}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load quotations.');
@@ -1960,14 +2006,14 @@ export function StoreProvider({children}: {children: ReactNode}) {
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchQuotationDetailApi(id: string) {
+  const fetchQuotationDetailApi = useCallback(async (id: string) => {
     const res = await fetch(`/api/sales/quotations/${id}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load quotation.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
   async function saveInvoiceDraftApi(payload: any, existingId?: string, version?: number) {
     if (!isLive) return {success: true, draft: payload};
@@ -2031,7 +2077,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchInvoicesPage(query: {
+  const fetchInvoicesPage = useCallback(async (query: {
+    view?: 'list';
+    cursor?: string;
     page?: number;
     limit?: number;
     customerId?: string;
@@ -2043,8 +2091,10 @@ export function StoreProvider({children}: {children: ReactNode}) {
     paymentStatus?: string;
     businessCategory?: string;
     taxMode?: string;
-  } = {}) {
+  } = {}) => {
     const p = new URLSearchParams();
+    if (query.view) p.set('view', query.view);
+    if (query.cursor) p.set('cursor', query.cursor);
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
     if (query.customerId) p.set('customerId', query.customerId);
@@ -2061,20 +2111,21 @@ export function StoreProvider({children}: {children: ReactNode}) {
     if (!res.ok) throw new Error(data.error || 'Failed to load invoices.');
     return {
       records: (data.items || []).map(mapInvoiceFromApi),
+      nextCursor: data.nextCursor as string | null | undefined,
       total: data.total || 0,
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchInvoiceDetailApi(id: string) {
-    const res = await fetch(`/api/sales/invoices/${id}`);
+  const fetchInvoiceDetailApi = useCallback(async (id: string, view?: 'workspace' | 'invoice') => {
+    const res = await fetch(`/api/sales/invoices/${encodeURIComponent(id)}${view ? '?view=' + view : ''}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load invoice.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchReservationsPage(query: {
+  const fetchReservationsPage = useCallback(async (query: {
     page?: number;
     limit?: number;
     customerId?: string;
@@ -2083,7 +2134,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     search?: string;
     dateFrom?: string;
     dateTo?: string;
-  } = {}) {
+  } = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -2102,7 +2153,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
   async function createReservationApi(payload: any) {
     if (!isLive) return {success: true, reservation: payload};
@@ -2273,7 +2324,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchCustomerReceiptsPage(query: any = {}) {
+  const fetchCustomerReceiptsPage = useCallback(async (query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -2285,9 +2336,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load receipts.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchCustomerStatementApi(customerId: string, query: any = {}) {
+  const fetchCustomerStatementApi = useCallback(async (customerId: string, query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -2297,7 +2348,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load customer statement.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
   async function recordCustomerReturnApi(payload: any) {
     if (!isLive) return {success: true, returnDoc: payload};
@@ -2318,7 +2369,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchCustomerReturnsPage(query: any = {}) {
+  const fetchCustomerReturnsPage = useCallback(async (query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -2330,9 +2381,9 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load returns.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchWarrantiesPage(query: any = {}) {
+  const fetchWarrantiesPage = useCallback(async (query: any = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -2345,7 +2396,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load warranties.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
   async function claimWarrantyApi(id: string, payload: any) {
     if (!isLive) return {success: true};
@@ -2387,21 +2438,21 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchWarrantyDetailApi(id: string) {
+  const fetchWarrantyDetailApi = useCallback(async (id: string) => {
     const res = await fetch(`/api/sales/warranties/${id}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load warranty.');
     return data;
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
-  async function fetchEnquiriesPage(query: {
+  const fetchEnquiriesPage = useCallback(async (query: {
     page?: number;
     limit?: number;
     customerId?: string;
     status?: string;
     category?: string;
     search?: string;
-  } = {}) {
+  } = {}) => {
     const p = new URLSearchParams();
     if (query.page) p.set('page', String(query.page));
     if (query.limit) p.set('limit', String(query.limit));
@@ -2418,7 +2469,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
       page: data.page || 1,
       totalPages: data.totalPages || 1,
     };
-  }
+  }, [companySession?.tenantId, companySession?.profitUnlocked, dataRevision]);
 
   async function saveEnquiryApi(payload: any, existingId?: string, version?: number) {
     if (!isLive) return {success: true, enquiry: payload};
@@ -2448,6 +2499,10 @@ export function StoreProvider({children}: {children: ReactNode}) {
   async function updateInvoiceDueDateApi(id: string, promisedPaymentDate: string, notes?: string, expectedVersion?: number) {
     if (!isLive) return {success: true};
     try {
+      if (expectedVersion === undefined) {
+        const detail = await fetchInvoiceDetailApi(id, 'invoice');
+        expectedVersion = detail.invoice.version ?? 0;
+      }
       const res = await fetch(`/api/sales/invoices/${id}/due-date`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
@@ -2485,7 +2540,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     }
   }
 
-  async function fetchCustomerProfileApi(customerId: string, query?: {page?: number; limit?: number}) {
+  const fetchCustomerProfileApi = useCallback(async (customerId: string, query?: {page?: number; limit?: number}) => {
     const p = new URLSearchParams();
     if (query?.page) p.set('page', String(query.page));
     if (query?.limit) p.set('limit', String(query.limit));
@@ -2493,7 +2548,7 @@ export function StoreProvider({children}: {children: ReactNode}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load customer profile.');
     return data;
-  }
+  }, [companySession?.tenantId, dataRevision]);
 
   return (
     <Context.Provider
@@ -2611,7 +2666,24 @@ export function StoreProvider({children}: {children: ReactNode}) {
         fetchCustomerProfileApi,
       }}
     >
-      {clientReady ? children : <LoadingSkeleton label="Loading workspace…" />}
+      {bootstrapError && !bootstrapErrorBlocking && (
+        <div className="notice" role="alert">
+          <p>{bootstrapError}</p>
+          <button type="button" className="btn secondary" disabled={isLoading} onClick={() => void refreshMasterData()}>
+            {isLoading ? 'Refreshing…' : 'Retry refresh'}
+          </button>
+        </div>
+      )}
+      {bootstrapError && bootstrapErrorBlocking && pathname !== '/account' ? (
+        <main className="empty-state" role="alert" style={{maxWidth: 620, margin: '10vh auto', padding: 24}}>
+          <h1>Workspace unavailable</h1>
+          <p>{bootstrapError}</p>
+          <button type="button" className="btn" disabled={isLoading} onClick={() => void refreshMasterData()}>
+            {isLoading ? 'Checking account…' : 'Retry connection'}
+          </button>
+          <p><Link href="/account">Open company account</Link></p>
+        </main>
+      ) : clientReady && (!isLoading || isLive || pathname === '/account') ? children : <LoadingSkeleton label="Loading workspace…" />}
       {toast && (
         <div className="toast" role="status">
           {toast}

@@ -1,9 +1,11 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {businessDate} from '@/lib/business-date';
 import {LoadingSkeleton} from './loading-skeleton';
 import {useState, useEffect, useCallback, useRef} from 'react';
-import Link from 'next/link';
-import {useRouter, useSearchParams} from 'next/navigation';
+import Link from '@/components/workspace-navigation';
+import {useRouter, useSearchParams} from '@/components/workspace-navigation';
 import {Plus, Pencil, ArrowLeft, ArrowUpRight, FileText, RotateCcw, UserPlus} from 'lucide-react';
 import {Job, uid, money, dateLabel, available, balance} from '@/lib/domain';
 import {consumePart} from '@/lib/operations';
@@ -12,9 +14,10 @@ import {useStore} from './store';
 import {PageHead, Card, Btn, Field, Modal, SearchBox, Badge, Empty} from './ui';
 import {PaymentDialog} from './payments';
 import {CustomerReceiptModal} from './sales-modals';
+import {CustomerSelector} from './customer-selector';
 import ServicePhotos from './service-photos';
 import {mapInvoiceFromApi} from '@/lib/mappers';
-import {PersonForm} from './people';
+import {PersonForm} from './person-form';
 
 const ACCESSORY_OPTIONS = [
   'Power adapter',
@@ -256,23 +259,13 @@ export function JobForm({
   return (
     <Modal title={existing ? 'Update Service Job' : 'New Service Intake'} onClose={onClose} wide>
       <form onSubmit={handleSubmit}>
+        <input type="hidden" data-unsaved-value name="service-photos" value={JSON.stringify(photoIds)} readOnly />
         <div className="form-body">
           <div className="form-grid">
             <Field label="Customer *">
               <div className="inline-field-action">
-                <select
-                  required
-                  disabled={Boolean(existing)}
-                  value={customerId}
-                  onChange={e => setCustomerId(e.target.value)}
-                >
-                  <option value="">Select customer</option>
-                  {state.customers.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.phone ? `· ${c.phone}` : ''}
-                    </option>
-                  ))}
-                </select>
+                <CustomerSelector value={customerId} onChange={setCustomerId} disabled={Boolean(existing)}
+                  selected={existing?.customerSnapshot ? {id: existing.customerId, ...existing.customerSnapshot} : undefined} />
                 {!existing && (
                   <Btn secondary onClick={() => setCustomerModal(true)}>
                     <UserPlus size={15} /> New customer
@@ -464,37 +457,56 @@ export function IssuePartModal({
   onClose: () => void;
   onSuccess: () => void;
 }) {
-  const {notify, isLive} = useStore();
+  const {notify, isLive, state, fetchProductsPage, companySession} = useStore();
   const [products, setProducts] = useState<any[]>([]);
+  const [search, setSearch] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [stockError, setStockError] = useState('');
   const [selectedProductId, setSelectedProductId] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
+  const [lots, setLots] = useState<any[]>([]);
+  const [lotId, setLotId] = useState('');
+  const [loadingLots, setLoadingLots] = useState(false);
   const [quantity, setQuantity] = useState(1);
   const [rate, setRate] = useState('');
   const [serials, setSerials] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (!isLive) {
+      setProducts(state.products.filter(p => p.status !== 'Archived' &&
+        [p.name, p.brand, p.model].join(' ').toLowerCase().includes(search.toLowerCase())).slice(0, 15));
+      return;
+    }
+    let active = true;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      fetchProductsPage({limit: 15, q: search.trim() || undefined, status: 'Active'})
+        .then(result => {if (active) setProducts(result.records);})
+        .catch(() => {if (active) setStockError('Could not search products.');})
+        .finally(() => {if (active) setSearching(false);});
+    }, search ? 250 : 0);
+    return () => {active = false; clearTimeout(timer);};
+  }, [isLive, search, state.products, fetchProductsPage, companySession?.tenantId]);
 
   useEffect(() => {
-    if (isLive) {
-      fetch('/api/master/products?limit=100')
-        .then(r => r.json())
-        .then(d => {
-          if (Array.isArray(d?.records || d?.products || d)) {
-            setProducts(d.records || d.products || d);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [isLive]);
-
-  const handleProductSelect = (pId: string) => {
-    setSelectedProductId(pId);
-    const prod = products.find(p => p._id === pId || p.id === pId);
-    setSelectedProduct(prod || null);
-    if (prod) {
-      setRate((prod.retailPricePaise ? prod.retailPricePaise / 100 : prod.price || 0).toString());
-    }
-  };
+    if (!isLive || !selectedProductId) return;
+    let active = true;
+    setLoadingLots(true);
+    fetch('/api/sales/stock-options?view=lots&productId=' + encodeURIComponent(selectedProductId), {cache: 'no-store'})
+      .then(async r => {const body = await r.json(); if (!r.ok) throw Error(body.error || 'Could not load stock.'); return body;})
+      .then(body => {if (active) {setLots(body.lots || []); if (body.lots?.length === 1) setLotId(body.lots[0]._id);}})
+      .catch(error => {if (active) setStockError(error.message);})
+      .finally(() => {if (active) setLoadingLots(false);});
+    return () => {active = false;};
+  }, [isLive, selectedProductId, companySession?.tenantId]);
+  const choices = selectedProduct ? [selectedProduct, ...products.filter(p => p.id !== selectedProduct.id)] : products;
+  function handleProductSelect(pId: string) {
+    const prod = choices.find(p => p.id === pId);
+    setSelectedProductId(pId); setSelectedProduct(prod || null);
+    setLotId(''); setLots([]); setSerials(''); setStockError('');
+    setRate(prod ? String(prod.price ?? 0) : '');
+  }
 
   const handleIssue = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -503,7 +515,12 @@ export function IssuePartModal({
       return;
     }
 
-    const lotId = selectedProduct.lotId || selectedProduct.defaultLotId || selectedProduct._id;
+    if (isLive) {
+      const lot = lots.find(item => item._id === lotId);
+      if (loadingLots || !lot || quantity > lot.quantitySellable) {
+        notify('Choose a stock lot with enough available units.'); return;
+      }
+    }
     const rateNum = parseFloat(rate);
     if (isNaN(rateNum) || rateNum < 0) {
       notify('Enter a valid billing rate.');
@@ -551,7 +568,7 @@ export function IssuePartModal({
           quantity: Number(quantity),
           serials: serialList,
           billingRatePaise: Math.round(rateNum * 100),
-          taxBasisPoints: selectedProduct.taxBasisPoints || 1800,
+          taxBasisPoints: Math.round((selectedProduct.tax ?? 18) * 100),
           expectedVersion: job.version ?? 1,
           idempotencyKey,
         }),
@@ -580,19 +597,23 @@ export function IssuePartModal({
           </p>
 
           <Field label="Stocked Part">
-            <select
-              required
-              value={selectedProductId}
-              onChange={e => handleProductSelect(e.target.value)}
-            >
+            <input type="search" aria-label="Search stocked products" placeholder="Search product, brand or model…" value={search} onChange={e => setSearch(e.target.value)} />
+            <select required value={selectedProductId} onChange={e => handleProductSelect(e.target.value)}>
               <option value="">Select a product</option>
-              {products.map(p => (
-                <option key={p._id || p.id} value={p._id || p.id}>
-                  {p.name} {p.brand ? `(${p.brand})` : ''} · ₹{p.retailPricePaise ? p.retailPricePaise / 100 : p.price}
-                </option>
+              {choices.map(p => (
+                <option key={p.id} value={p.id}>{p.name} · {money(p.price || 0)} · {p.availableStock ?? p.stock ?? 0} available</option>
               ))}
             </select>
+            {searching && <small role="status">Searching products…</small>}
           </Field>
+          {isLive && selectedProductId && <Field label="Stock lot">
+            <select required value={lotId} onChange={e => {setLotId(e.target.value); setSerials('');}} disabled={loadingLots}>
+              <option value="">{loadingLots ? 'Loading stock…' : 'Select available stock'}</option>
+              {lots.map(lot => <option key={lot._id} value={lot._id}>{lot.lotNumber || lot.batchNumber || lot._id} · {lot.quantitySellable} available</option>)}
+            </select>
+            {!loadingLots && !lots.length && <small>No sellable stock for this product.</small>}
+          </Field>}
+          {stockError && <p className="error" role="alert">{stockError}</p>}
 
           <div className="grid-2">
             <Field label="Quantity">
@@ -823,7 +844,7 @@ export default function Services({id}: {id?: string}) {
     : (j ? state.bills.find(b => b.jobId === (j._id || j.id) && b.kind === 'Service') : null);
 
   const reloadLiveInvoice = useCallback(async (invoiceId: string) => {
-    const response = await fetch(`/api/sales/invoices/${encodeURIComponent(invoiceId)}`, {cache: 'no-store'});
+    const response = await fetch(`/api/sales/invoices/${encodeURIComponent(invoiceId)}?view=invoice`, {cache: 'no-store'});
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || 'Unable to load the linked service invoice.');
     setLiveInvoice(mapInvoiceFromApi(data.invoice || data));
@@ -835,7 +856,7 @@ export default function Services({id}: {id?: string}) {
       return;
     }
     let active = true;
-    fetch(`/api/sales/invoices/${encodeURIComponent(liveJob.invoiceId)}`, {cache: 'no-store'})
+    fetch(`/api/sales/invoices/${encodeURIComponent(liveJob.invoiceId)}?view=invoice`, {cache: 'no-store'})
       .then(async response => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to load the linked service invoice.');
@@ -1221,7 +1242,7 @@ export default function Services({id}: {id?: string}) {
               </thead>
               <tbody>
                 {displayList.map((jobItem: any) => (
-                  <tr key={jobItem._id || jobItem.id}>
+                  <tr key={jobItem._id || jobItem.id} data-record-href={'/services/' + (jobItem._id || jobItem.id)}>
                     <td>
                       <Link
                         className="record-link"

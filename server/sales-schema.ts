@@ -118,6 +118,7 @@ const InvoiceDraftBase = z.object({
   invoiceDiscountPaise: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   invoiceDiscountBps: z.number().int().min(0).max(10000).optional(),
   discountLabel: z.string().trim().max(80).optional(),
+  roundingPolicy: z.enum(['NearestRupee', 'Manual']).optional(),
   roundOffPaise: z.number().int().min(-99).max(99).default(0),
   lines: z.array(SaleLineInputSchema).min(1).max(200),
 });
@@ -202,6 +203,7 @@ export const ReleaseStockReservationSchema = z.object({
 });
 
 export const CreateCustomerReturnSchema = z.object({
+  expectedInvoiceVersion: z.number().int().min(0).optional(),
   invoiceId: Id, invoiceLineId: Id, quantity: z.number().int().min(1).max(100000),
   serials: z.array(z.string().trim().min(1).max(200)).max(1000).default([]),
   date: CalendarDate.default(() => todayInKolkata()), reason: z.string().trim().min(1).max(1000),

@@ -27,8 +27,18 @@ export async function GET(request: Request) {
     if (periodFrom > periodTo) throw new AppError(400, 'Dashboard start date must be on or before the end date.');
     if (periodTo > today) throw new AppError(400, 'Dashboard date range cannot extend into the future.');
 
-    const [invoiceFacetRows, accountRows, serviceFacetRows, products, stock,
-      movementFacetRows, supplierDueRows, receivableRows, payableRows] = await Promise.all([
+    const periodDateFilter = {$gte: periodFrom, $lte: periodTo};
+    const signedMovement = {
+      $ifNull: [
+        '$qty',
+        {$cond: [{$eq: ['$direction', 'Out']}, {$multiply: ['$amountPaise', -1]}, '$amountPaise']},
+      ],
+    };
+    // These reads depend only on the validated identity and date range. Await them
+    // together so adjustments and period totals do not add serial database waits.
+    const [invoiceFacetRows, accountRows, serviceFacetRows, lowStockRows,
+      movementFacetRows, supplierDueRows, receivableRows, payableRows, seedRun, correctionRows,
+      periodInvoiceRows, periodMovementRows, periodAdjustmentRows, openingBalances] = await Promise.all([
       // Each scope can use its own index match instead of feeding all issued
       // invoices through a facet before applying dates and outstanding balance.
       Promise.all([
@@ -36,7 +46,7 @@ export async function GET(request: Request) {
           {$match: {tenantId, status: 'Issued', invoiceDate: today}},
           {$group: {_id: null, totalPaise: {$sum: '$totalPaise'}, count: {$sum: 1}}},
         ]).toArray(),
-        col(db, 'invoices').find({tenantId, status: 'Issued'}, {projection: {
+        col(db, 'invoices').find({tenantId, status: 'Issued', isCancelled: {$ne: true}}, {projection: {
             _id: 1, invoiceNumber: 1, customerId: 1, customerSnapshot: 1, businessCategory: 1,
             totalPaise: 1, duePaise: 1, paymentStatus: 1,
           }}).sort({invoiceDate: -1, createdAt: -1, _id: -1}).limit(5).toArray(),
@@ -61,9 +71,15 @@ export async function GET(request: Request) {
           ready: [{$match: {status: 'ReadyForDelivery'}}, {$count: 'count'}],
         }},
       ]).toArray(),
-      col(db, 'products').find({tenantId, status: 'Active'}, {projection: {_id: 1, low: 1}}).toArray(),
-      col(db, 'stockLots').aggregate([
-        {$match: {tenantId}}, {$group: {_id: '$productId', available: {$sum: '$quantitySellable'}}},
+      col(db, 'products').aggregate([
+        {$match: {tenantId, status: 'Active'}},
+        {$project: {low: 1}},
+        {$lookup: {from: 'stockLots', let: {productId: '$_id'}, pipeline: [
+          {$match: {tenantId, $expr: {$eq: ['$productId', '$$productId']}}},
+          {$group: {_id: null, available: {$sum: '$quantitySellable'}}},
+        ], as: 'stock'}},
+        {$match: {$expr: {$lte: [{$ifNull: [{$arrayElemAt: ['$stock.available', 0]}, 0]}, {$ifNull: ['$low', 2]}]}}},
+        {$count: 'count'},
       ]).toArray(),
       col(db, 'accountMovements').aggregate([
         {$match: {tenantId, date: today}},
@@ -89,29 +105,19 @@ export async function GET(request: Request) {
       col(db, 'openingPayables').aggregate([
         {$match: {tenantId, remainingAmountPaise: {$gt: 0}}}, {$group: {_id: null, amount: {$sum: '$remainingAmountPaise'}}},
       ]).toArray(),
-    ]);
-
-    const invoiceFacet: any = invoiceFacetRows[0] || {};
-    const serviceFacet: any = serviceFacetRows[0] || {};
-    const movementFacet: any = movementFacetRows[0] || {};
-    const accountByName = new Map(accountRows.map((row: any) => [row.account, row.balancePaise || 0]));
-    const quantities = new Map(stock.map((row: any) => [String(row._id), row.available || 0]));
-    const lowStockCount = products.filter((product: any) =>
-      (quantities.get(String(product._id)) || 0) <= (product.low ?? 2)
-    ).length;
-    const todaySummary = invoiceFacet.today?.[0] || {};
-    const movementTotals = movementFacet.totals?.[0] || {};
-    const customerDuesPaise = (invoiceFacet.dues?.[0]?.totalDue || 0) + (receivableRows[0]?.amount || 0);
-    const supplierDuesPaise = (supplierDueRows[0]?.totalDue || 0) + (payableRows[0]?.amount || 0);
-
-    const periodDateFilter = {$gte: periodFrom, $lte: periodTo};
-    const signedMovement = {
-      $ifNull: [
-        '$qty',
-        {$cond: [{$eq: ['$direction', 'Out']}, {$multiply: ['$amountPaise', -1]}, '$amountPaise']},
-      ],
-    };
-    const [periodInvoiceRows, periodMovementRows, periodAdjustmentRows, openingBalances] = await Promise.all([
+      col(db, 'seedRuns').findOne({tenantId, status: 'Complete'}, {projection: {_id: 1}}),
+      col(db, 'invoiceAdjustments').aggregate([
+      {$match: {tenantId, date: {$gte: periodFrom < start ? periodFrom : start, $lte: today}}},
+      {$unionWith: {coll: 'customerReturns', pipeline: [
+        {$match: {tenantId, date: {$gte: periodFrom < start ? periodFrom : start, $lte: today}}},
+        {$project: {invoiceId: 1, date: 1, totalPaise: {$multiply: [-1, {$ifNull: ['$refundPaise', {$ifNull: ['$totalRefundPaise', 0]}]}]}}},
+      ]}},
+      {$lookup: {from: 'invoices', let: {invoiceId: '$invoiceId'}, pipeline: [
+        {$match: {tenantId, $expr: {$eq: ['$_id', '$invoiceId']}}},
+        {$project: {businessCategory: 1}},
+      ], as: 'invoice'}},
+      {$group: {_id: {date: '$date', category: {$arrayElemAt: ['$invoice.businessCategory', 0]}}, totalPaise: {$sum: '$totalPaise'}}},
+    ]).toArray(),
       col(db, 'invoices').aggregate([
         {$match: {tenantId, status: 'Issued', invoiceDate: periodDateFilter}},
         {$addFields: {dashboardProfitPaise: {$ifNull: ['$manualProfitPaise', '$calculatedProfitPaise']}}},
@@ -146,7 +152,37 @@ export async function GET(request: Request) {
       getOpeningBalanceForDate(db, tenantId, periodFrom),
     ]);
 
+    const invoiceFacet: any = invoiceFacetRows[0] || {};
+    const serviceFacet: any = serviceFacetRows[0] || {};
+    const movementFacet: any = movementFacetRows[0] || {};
+    const accountByName = new Map(accountRows.map((row: any) => [row.account, row.balancePaise || 0]));
+    const lowStockCount = lowStockRows[0]?.count || 0;
+
+    if (!invoiceFacet.today?.length) invoiceFacet.today = [{totalPaise: 0, count: 0}];
+    for (const correction of correctionRows) {
+      const date = correction._id.date;
+      if (date === today) invoiceFacet.today[0].totalPaise += correction.totalPaise;
+      if (date >= start) {
+        const trend = invoiceFacet.trend.find((row: any) => row._id === date);
+        if (trend) trend.salesPaise += correction.totalPaise;
+        else invoiceFacet.trend.push({_id: date, salesPaise: correction.totalPaise, count: 0});
+      }
+    }
+    invoiceFacet.trend.sort((a: any, b: any) => a._id.localeCompare(b._id));
+    const todaySummary = invoiceFacet.today?.[0] || {};
+    const movementTotals = movementFacet.totals?.[0] || {};
+    const customerDuesPaise = (invoiceFacet.dues?.[0]?.totalDue || 0) + (receivableRows[0]?.amount || 0);
+    const supplierDuesPaise = (supplierDueRows[0]?.totalDue || 0) + (payableRows[0]?.amount || 0);
+
+
     const periodInvoice: any = periodInvoiceRows[0] || {};
+    for (const correction of correctionRows) {
+      if (correction._id.date < periodFrom || correction._id.date > periodTo) continue;
+      periodInvoice.totalPaise = (periodInvoice.totalPaise || 0) + correction.totalPaise;
+      const key = correction._id.category === 'UsedGoods' ? 'usedGoodsPaise'
+        : correction._id.category === 'Service' ? 'servicePaise' : 'newGoodsPaise';
+      periodInvoice[key] = (periodInvoice[key] || 0) + correction.totalPaise;
+    }
     const periodAdjustment: any = periodAdjustmentRows[0] || {};
     const buckets = {
       cashInPaise: 0, cashOutPaise: 0, bankInPaise: 0, bankOutPaise: 0,
@@ -227,6 +263,7 @@ export async function GET(request: Request) {
     };
 
     return {
+      dataContext: {source: 'CompanyDatabase', includesSeedData: Boolean(seedRun)},
       todayDate: today,
       salesTrend: (invoiceFacet.trend || []).map((row: any) => ({date: row._id, salesPaise: row.salesPaise, count: row.count})),
       sales: {todayCount: todaySummary.count || 0, todayTotalPaise: todaySummary.totalPaise || 0},

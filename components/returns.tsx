@@ -1,16 +1,21 @@
 'use client';
-import {businessDate} from '@/lib/business-date';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
 
-import {useState, useEffect} from 'react';
-import Link from 'next/link';
-import {useSearchParams} from 'next/navigation';
+import {businessDate} from '@/lib/business-date';
+import {effectiveInvoiceTotalPaise} from '@/lib/invoice-liability';
+
+import {useState, useEffect, useRef} from 'react';
+import Link from '@/components/workspace-navigation';
+import {useSearchParams} from '@/components/workspace-navigation';
 import {RotateCcw} from 'lucide-react';
 import {ReturnRecord, uid, money, roundedTotal, balance, paid, credits} from '@/lib/domain';
 import {processReturn, addPayment} from '@/lib/operations';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, Badge, Empty, SearchBox, csvDownload} from './ui';
 
-export default function Returns() {
+type ReturnsProps = {invoiceId?: string; embedded?: boolean; onClose?: () => void; onReturnSaved?: (record: any) => void | Promise<void>};
+
+export default function Returns({invoiceId = '', embedded = false, onClose, onReturnSaved}: ReturnsProps = {}) {
   const {
     state,
     run,
@@ -23,43 +28,54 @@ export default function Returns() {
     fetchInvoicesPage,
   } = useStore();
   const params = useSearchParams();
-  const ref = params.get('reference') || '';
+  const ref = invoiceId || params.get('reference') || '';
 
   const [form, setForm] = useState<any>(ref && !ref.startsWith('PUR') ? fresh('Customer', ref) : null);
+  const lockedInvoiceReference = invoiceId || (form?.reference === ref ? ref : '');
   const [refund, setRefund] = useState(0);
   const [account, setAccount] = useState('Cash');
   const [q, setQ] = useState('');
   const [settle, setSettle] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const openedReference = useRef(ref);
+
+  // Query navigation can reuse this mounted page. Open the newly requested bill.
+  useEffect(() => {
+    if (busy || openedReference.current === ref) return;
+    openedReference.current = ref;
+    setForm(ref && !ref.startsWith('PUR') ? fresh('Customer', ref) : null);
+    setRefund(0);
+  }, [ref, busy]);
 
   // Live invoice details for Customer returns
   const [liveInvoiceDetail, setLiveInvoiceDetail] = useState<any>(null);
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveInvoices, setLiveInvoices] = useState<any[]>([]);
+  const [invoiceSearch, setInvoiceSearch] = useState('');
   const [liveInvoicesLoading, setLiveInvoicesLoading] = useState(false);
   const [liveInvoicesError, setLiveInvoicesError] = useState('');
+  const [returnQuote, setReturnQuote] = useState<any>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState('');
+  const [quoteRevision, setQuoteRevision] = useState(0);
+  const [detailError, setDetailError] = useState('');
 
   useEffect(() => {
-    if (!isLive || form?.type !== 'Customer') return;
+    if (!isLive || form?.type !== 'Customer' || lockedInvoiceReference) return;
     let active = true;
     setLiveInvoicesLoading(true);
     setLiveInvoicesError('');
-    (async () => {
-      const records: any[] = [];
-      for (let page = 1; page <= 20; page++) {
-        const result = await fetchInvoicesPage({page, limit: 100, status: 'Issued'});
-        records.push(...result.records);
-        if (page >= result.totalPages) break;
-        if (page === 20) throw new Error('More than 2,000 invoices exist. Searchable return invoice lookup is required.');
-      }
-      if (active) setLiveInvoices(records);
-    })().catch((error) => {
-      if (active) setLiveInvoicesError(error instanceof Error ? error.message : 'Could not load issued invoices.');
-    }).finally(() => {
-      if (active) setLiveInvoicesLoading(false);
-    });
-    return () => { active = false; };
-  }, [isLive, form?.type, fetchInvoicesPage]);
+    const timer = setTimeout(() => {
+      fetchInvoicesPage({view: 'list', limit: 20, status: 'Issued', search: invoiceSearch.trim() || undefined})
+        .then(result => {if (active) setLiveInvoices(previous => [
+          ...result.records.filter(record => record.status !== 'Cancelled'),
+          ...previous.filter(record => record.id === form?.reference && !result.records.some(item => item.id === record.id)),
+        ]);})
+        .catch(error => {if (active) setLiveInvoicesError(error instanceof Error ? error.message : 'Could not load issued invoices.');})
+        .finally(() => {if (active) setLiveInvoicesLoading(false);});
+    }, invoiceSearch ? 250 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [isLive, form?.type, form?.reference, fetchInvoicesPage, lockedInvoiceReference, invoiceSearch]);
 
   // Reversal Modal State
   const [reversalModal, setReversalModal] = useState<{open: boolean; id: string; ref: string}>({
@@ -91,24 +107,37 @@ export default function Returns() {
     };
   }
 
-  // Load detailed invoice when reference changes in live Customer return
+  // Ignore superseded responses; do not leave old invoice lines visible while loading.
   useEffect(() => {
-    if (form && form.type === 'Customer' && form.reference && isLive) {
-      setLiveLoading(true);
-      fetchInvoiceDetailApi(form.reference)
-        .then((data: any) => {
-          if (data && data.invoice) {
-            setLiveInvoiceDetail(data.invoice);
-          }
-        })
-        .catch((err: any) => {
-          notify(err?.message || 'Failed to load invoice lines.');
-        })
-        .finally(() => setLiveLoading(false));
-    } else {
-      setLiveInvoiceDetail(null);
-    }
-  }, [form?.reference, form?.type, isLive]);
+    if (!form || form.type !== 'Customer' || !form.reference || !isLive) {setLiveInvoiceDetail(null); return;}
+    let active = true;
+    setLiveLoading(true); setLiveInvoiceDetail(null); setDetailError('');
+    fetchInvoiceDetailApi(form.reference, 'invoice').then(data => {if (active) setLiveInvoiceDetail(data.invoice);})
+      .catch(error => {if (active) setDetailError(error instanceof Error ? error.message : 'Could not load invoice.');})
+      .finally(() => {if (active) setLiveLoading(false);});
+    return () => {active = false;};
+  }, [form?.reference, form?.type, isLive, fetchInvoiceDetailApi]);
+
+  useEffect(() => {
+    if (!isLive || form?.type !== 'Customer' || !form.reference || !form.invoiceLineId) {setReturnQuote(null); setQuoteLoading(false); return;}
+    let active = true;
+    const reference = form.reference, lineId = form.invoiceLineId, quantity = form.qty;
+    setReturnQuote(null); setQuoteLoading(true); setQuoteError('');
+    fetch('/api/sales/returns/preview', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({invoiceId: reference, invoiceLineId: lineId, quantity})})
+      .then(async response => {const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Could not calculate return credit.'); return data;})
+      .then(data => {if (active) {
+        setReturnQuote(data);
+        setForm((current: any) => current?.reference === reference && current.invoiceLineId === lineId && current.qty === quantity
+          ? {...current, amount: data.refundPaise / 100, serials: current.serials.filter((serial: string) => data.serials.includes(serial))} : current);
+      }})
+      .catch(error => {if (active) setQuoteError(error instanceof Error ? error.message : 'Could not calculate return credit.');})
+      .finally(() => {if (active) setQuoteLoading(false);});
+    return () => {active = false;};
+  }, [isLive, form?.type, form?.reference, form?.invoiceLineId, form?.qty, quoteRevision]);
+
+  const quoteReady = Boolean(returnQuote && returnQuote.invoiceId === form?.reference && returnQuote.invoiceLineId === form?.invoiceLineId && returnQuote.quantity === form?.qty && !quoteLoading && !quoteError);
+  function closeReturn() {if (busy) return; setForm(null); if (embedded) onClose?.();}
 
   const original = form
     ? form.type === 'Customer'
@@ -130,7 +159,7 @@ export default function Returns() {
     []
   ).map((l: any) => {
     const lineId = l.lineId || l.clientLineKey || l._id || l.id || l.productId;
-    const name = l.description || l.productSnapshot?.name || l.name || 'Item';
+    const name = l.productSnapshot?.name || l.serviceSnapshot?.name || l.name || l.description || 'Item';
     const lineType = l.lineType || (l.productId ? 'Product' : 'Service');
     const totalQty = l.quantity ?? l.qty ?? 1;
     const returnedQty = l.returnedQuantity ?? 0;
@@ -156,15 +185,21 @@ export default function Returns() {
     };
   });
 
+  useEffect(() => {
+    if (!isLive || !liveInvoiceDetail || form?.type !== 'Customer' || form.invoiceLineId) return;
+    const remaining = customerLines.filter((item: any) => item.returnable > 0);
+    if (remaining.length === 1) selectCustomerLine(remaining[0].lineId);
+  }, [isLive, liveInvoiceDetail, form?.invoiceLineId]);
+
   const selectedCustomerLine = customerLines.find((l: any) => l.lineId === form?.invoiceLineId);
-  const unpaidDue = liveInvoiceDetail
+  const unpaidDue = quoteReady ? returnQuote.invoiceDuePaise / 100 : liveInvoiceDetail
     ? (liveInvoiceDetail.duePaise ?? 0) / 100
     : original
     ? balance(state, original)
     : 0;
-  const returnTotalAmount = form?.amount || 0;
-  const creditToDue = Math.min(returnTotalAmount, unpaidDue);
-  const eligibleSurplusPaise = Math.max(0, Math.round((returnTotalAmount - creditToDue) * 100));
+  const returnTotalAmount = quoteReady ? returnQuote.refundPaise / 100 : form?.amount || 0;
+  const creditToDue = quoteReady ? returnQuote.creditToDuePaise / 100 : Math.min(returnTotalAmount, unpaidDue);
+  const eligibleSurplusPaise = quoteReady ? returnQuote.eligibleSurplusPaise : Math.max(0, Math.round((returnTotalAmount - creditToDue) * 100));
   const eligibleSurplus = eligibleSurplusPaise / 100;
   const maxRefundAllowed = eligibleSurplus;
 
@@ -172,14 +207,14 @@ export default function Returns() {
     const found = customerLines.find((l: any) => l.lineId === lineId);
     if (!found || !form) return;
     const qty = 1;
-    const amount = Math.round(found.unitRate * qty * 100) / 100;
+    const amount = isLive ? 0 : Math.round(found.unitRate * qty * 100) / 100;
     setForm({
       ...form,
       invoiceLineId: lineId,
       productId: found.productId,
       qty,
       amount,
-      disposition: found.lineType !== 'Product' ? 'NoStock' : 'RestockSellable',
+      disposition: !['Product', 'ConsumedPart'].includes(found.lineType) ? 'NoStock' : 'RestockSellable',
       serials: [],
     });
     setRefund(0);
@@ -188,7 +223,7 @@ export default function Returns() {
   function updateCustomerQty(qty: number) {
     if (!selectedCustomerLine || !form) return;
     const validQty = Math.min(selectedCustomerLine.returnable, Math.max(1, qty));
-    const amount = Math.round(selectedCustomerLine.unitRate * validQty * 100) / 100;
+    const amount = isLive ? 0 : Math.round(selectedCustomerLine.unitRate * validQty * 100) / 100;
     setForm({
       ...form,
       qty: validQty,
@@ -217,6 +252,7 @@ export default function Returns() {
 
     if (form.type === 'Customer') {
       if (isLive) {
+        if (!quoteReady || liveLoading || quoteLoading) {notify(quoteError || 'Wait for the current return preview before confirming.'); return;}
         if (!form.reference || !form.invoiceLineId || form.qty <= 0) {
           notify('Select an invoice, line, and valid return quantity.');
           return;
@@ -227,14 +263,14 @@ export default function Returns() {
         }
         setBusy(true);
         try {
-          const isProduct = selectedCustomerLine?.lineType === 'Product';
+          const isProduct = ['Product', 'ConsumedPart'].includes(selectedCustomerLine?.lineType);
           const stockDisposition = !isProduct
             ? 'NoStock'
             : (form.disposition === 'Quarantine' || form.disposition === 'Defective')
               ? 'Quarantine'
               : 'RestockSellable';
 
-          const settlementMode = (eligibleSurplus > 0 && form.settlement === 'RefundNow') ? 'RefundNow' : 'CustomerCredit';
+          const settlementMode = (!embedded && eligibleSurplus > 0 && form.settlement === 'RefundNow') ? 'RefundNow' : 'CustomerCredit';
 
           const refundComponents = settlementMode === 'RefundNow'
             ? [
@@ -252,7 +288,8 @@ export default function Returns() {
             invoiceLineId: form.invoiceLineId,
             quantity: form.qty,
             serials: form.serials || [],
-            date: form.date || businessDate(),
+            date: businessDate(),
+            expectedInvoiceVersion: returnQuote.invoiceVersion,
             reason: form.reason.trim(),
             stockDisposition,
             settlement: settlementMode,
@@ -265,8 +302,11 @@ export default function Returns() {
             notify('Customer return recorded successfully.');
             setForm(null);
             setRefund(0);
+            await onReturnSaved?.(res.returnDoc);
+            window.dispatchEvent(new Event('itech:attention-refresh'));
           } else {
             notify(res.error || 'Failed to record customer return.');
+            if (res.error?.includes('Invoice changed')) setQuoteError(res.error);
           }
         } finally {
           setBusy(false);
@@ -347,6 +387,7 @@ export default function Returns() {
 
   return (
     <>
+      {!embedded && <>
       <PageHead
         title="Customer returns & refunds"
         description="Return individual invoice items, restore eligible stock and settle the customer credit or refund."
@@ -380,7 +421,7 @@ export default function Returns() {
               </thead>
               <tbody>
                 {list.map((r: any) => (
-                  <tr key={r.id || r._id}>
+                  <tr key={r.id || r._id} data-record-href={(r.reference || r.invoiceId || r.purchaseId) ? `${r.type === 'Customer' ? '/sales' : '/purchases'}/${r.reference || r.invoiceId || r.purchaseId}` : undefined}>
                     <td>
                       {r.id || r._id}
                       <small>
@@ -458,23 +499,33 @@ export default function Returns() {
         )}
       </Card>
 
+      </>}
+
       {/* Return Creation Modal */}
       {form && (
         <Modal
           title={
             form.type === 'Customer'
-              ? 'Customer return and credit adjustment'
+              ? embedded ? 'Return old item' : 'Customer return and credit adjustment'
               : 'Return stock to supplier'
           }
-          onClose={() => setForm(null)}
+          onClose={closeReturn}
           wide
         >
           <form onSubmit={handleExecuteReturn}>
             <div className="form-body stack">
+              {detailError && <p role="alert" className="error">{detailError}</p>}
+              {embedded && liveLoading && <p role="status">Loading original invoice items…</p>}
+              {embedded && liveInvoiceDetail && !customerLines.some((item: {returnable: number}) => item.returnable > 0) && <p className="notice">This invoice has no items left to return. Close this form and select a saved return.</p>}
+              {quoteError && <div role="alert" className="error">{quoteError} <Btn secondary disabled={quoteLoading || busy} onClick={() => setQuoteRevision(value => value + 1)}>Refresh preview</Btn></div>}
+              {quoteLoading && <p role="status">Calculating the current return credit…</p>}
               <div className="form-grid">
                 <Field label="Original document *">
+                  {isLive && form.type === 'Customer' && !lockedInvoiceReference && <input type="search"
+                    aria-label="Search invoices" placeholder="Search invoice number or customer…" value={invoiceSearch}
+                    onChange={e => setInvoiceSearch(e.target.value)} />}
                   {form.type === 'Customer' && liveInvoicesError && <div role="alert" className="notice">{liveInvoicesError}</div>}
-                  <select
+                  {lockedInvoiceReference ? <input readOnly value={(liveInvoiceDetail?.invoiceNumber || lockedInvoiceReference) + (liveInvoiceDetail ? ' · ' + money(effectiveInvoiceTotalPaise(liveInvoiceDetail) / 100) : '')} /> : <select
                     required
                     disabled={form.type === 'Customer' && liveInvoicesLoading}
                     value={form.reference}
@@ -501,10 +552,10 @@ export default function Returns() {
                         )
                     ).map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.id} · {money(roundedTotal(b))}
+                        {(b as any).invoiceNumber || b.id} · {money(form.type === 'Customer' ? (b as any).effectiveTotal ?? roundedTotal(b) : roundedTotal(b))}
                       </option>
                     ))}
-                  </select>
+                  </select>}
                 </Field>
 
                 {form.type === 'Customer' ? (
@@ -550,7 +601,7 @@ export default function Returns() {
                   <input
                     type="number"
                     min="1"
-                    max={form.type === 'Customer' ? (selectedCustomerLine?.returnable || 1) : 999}
+                    max={form.type === 'Customer' ? (returnQuote?.returnableQuantity ?? selectedCustomerLine?.returnable ?? 1) : 999}
                     required
                     value={form.qty}
                     onChange={(e) => {
@@ -567,18 +618,18 @@ export default function Returns() {
                 <Field label="Adjustment amount (INR) *">
                   <input
                     type="number"
-                    min="0.01"
+                    min={form.type === 'Customer' ? 0 : 0.01}
                     step="0.01"
                     required
                     readOnly={form.type === 'Customer'}
-                    value={form.amount}
+                    value={form.type === 'Customer' && isLive && !quoteReady ? '' : form.amount}
                     onChange={(e) => setForm({...form, amount: +e.target.value})}
                   />
                 </Field>
 
                 <Field label="Stock condition / disposition">
                   {form.type === 'Customer' ? (
-                    selectedCustomerLine?.lineType !== 'Product' ? (
+                    !['Product', 'ConsumedPart'].includes(selectedCustomerLine?.lineType) ? (
                       <input
                         readOnly
                         value="No stock adjustment (Service / charge line)"
@@ -617,7 +668,7 @@ export default function Returns() {
               {form.type === 'Customer' && selectedCustomerLine?.isTracked && (
                 <Field label={`Select serial number(s) (${form.serials.length} of ${form.qty} selected) *`}>
                   <div className="serial-list">
-                    {selectedCustomerLine.serials.map((n: string) => (
+                    {(quoteReady ? returnQuote.serials : selectedCustomerLine.serials).map((n: string) => (
                       <label key={n}>
                         <input
                           type="checkbox"
@@ -663,7 +714,7 @@ export default function Returns() {
               )}
 
               {/* Settlement Equation Notice */}
-              {form.type === 'Customer' && form.reference && (
+              {form.type === 'Customer' && form.reference && (!isLive || quoteReady) && (
                 <div className="notice" style={{lineHeight: 1.6}}>
                   <strong>Settlement policy (Due-first):</strong>
                   <br />
@@ -685,14 +736,16 @@ export default function Returns() {
 
               {/* Settlement Option for Surplus Paid Amount */}
               {form.type === 'Customer' && (
-                eligibleSurplus > 0 ? (
+                eligibleSurplus > 0 && embedded ? (
+                  <div className="notice"><strong>{money(eligibleSurplus)} available for the replacement</strong><p>Use this amount when issuing the replacement bill. Refund any remaining customer balance separately.</p></div>
+                ) : eligibleSurplus > 0 ? (
                   <div className="stack-sm">
-                    <Field label="Surplus Settlement Option *">
+                    <Field label="How to settle the return">
                       <select
                         value={form.settlement}
                         onChange={(e) => setForm({...form, settlement: e.target.value as any})}
                       >
-                        <option value="CustomerCredit">Customer credit (Hold {money(eligibleSurplus)} as advance credit note)</option>
+                        <option value="CustomerCredit">Keep {money(eligibleSurplus)} available on customer account</option>
                         <option value="RefundNow">Refund now (Disburse {money(eligibleSurplus)} immediately)</option>
                       </select>
                     </Field>
@@ -740,7 +793,7 @@ export default function Returns() {
                   </div>
                 ) : (
                   <div className="text-secondary" style={{fontSize: '13px'}}>
-                    Settlement: Automatic CustomerCredit offset against invoice due balance. No cash payout.
+                    Return amount applied to the outstanding bill. No money paid out.
                   </div>
                 )
               )}
@@ -753,10 +806,10 @@ export default function Returns() {
             </div>
 
             <div className="form-actions">
-              <Btn secondary onClick={() => setForm(null)}>
+              <Btn secondary disabled={busy} onClick={closeReturn}>
                 Cancel
               </Btn>
-              <Btn type="submit" disabled={busy}>
+              <Btn type="submit" disabled={busy || (isLive && form.type === 'Customer' && (!quoteReady || liveLoading || Boolean(detailError)))}>
                 {busy ? 'Processing…' : form.type === 'Customer' ? 'Confirm customer return' : 'Confirm supplier return'}
               </Btn>
             </div>

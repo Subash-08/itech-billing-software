@@ -2,7 +2,7 @@
 import {businessDate} from '@/lib/business-date';
 
 import {useState, useEffect, useCallback, useRef} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {Plus, ArrowUpRight, RotateCcw, Clock, CheckCircle, AlertTriangle, ShieldCheck} from 'lucide-react';
 import {Reservation} from '@/lib/domain';
 import {useStore} from './store';

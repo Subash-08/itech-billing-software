@@ -1,9 +1,12 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {businessDate} from '@/lib/business-date';
+import {demoPaymentTotals} from '@/lib/demo-payment-totals';
 import {useState, useEffect, useRef} from 'react';
 import Analytics from './analytics';
 import LiveSalesChart from './live-sales-chart';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {
   ArrowUpRight,
   IndianRupee,
@@ -38,6 +41,7 @@ export default function Dashboard() {
   const [customFrom, setCustomFrom] = useState(businessDate());
   const [customTo, setCustomTo] = useState(businessDate());
   const lastLoadedAt = useRef(0);
+  const requestInFlight = useRef(false);
   const summaryFrom = summaryPreset === 'today' ? dashboardDate : summaryPreset === '7d' ? shiftDate(dashboardDate, -6) : customFrom;
   const summaryTo = summaryPreset === 'custom' ? customTo : dashboardDate;
 
@@ -52,6 +56,7 @@ export default function Dashboard() {
   useEffect(() => {
     if (!isLive) return;
     let active = true;
+    requestInFlight.current = true;
     setLoadError(''); setRefreshing(true);
     const params = new URLSearchParams({from: summaryFrom, to: summaryTo});
     fetch(`/api/company/dashboard?${params.toString()}`, {cache: 'no-store'})
@@ -63,15 +68,17 @@ export default function Dashboard() {
         }
       })
       .catch(error => { if (active && error?.name !== 'AbortError') setLoadError(error.message || 'Dashboard unavailable.'); })
-      .finally(() => { if (active) setRefreshing(false); });
+      .finally(() => { if (active) { requestInFlight.current = false; setRefreshing(false); } });
     return () => {
       active = false;
+      // Let the read settle; active guards discard superseded responses.
+      requestInFlight.current = false;
     };
-  }, [isLive, revision, companySession?.company?.name, companySession?.profitUnlocked, summaryFrom, summaryTo]);
+  }, [isLive, revision, companySession?.tenantId, companySession?.company?.name, companySession?.profitUnlocked, summaryFrom, summaryTo]);
 
   useEffect(() => {
     const refresh = () => {
-      if (Date.now() - lastLoadedAt.current > 30_000) setRevision(value => value + 1);
+      if (!requestInFlight.current && document.visibilityState !== 'hidden' && Date.now() - lastLoadedAt.current > 30_000) setRevision(value => value + 1);
     };
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
@@ -81,8 +88,8 @@ export default function Dashboard() {
   const demoSales = state.bills.filter((b) => b.kind !== 'Quotation' && b.status === 'Issued');
   const demoLow = state.products.filter((p) => p.stock <= p.low);
 
-  const customerDues = isLive && liveData ? (liveData.dues?.customerOutstandingPaise || 0) / 100 : 0;
-  const supplierDues = isLive && liveData ? (liveData.dues?.supplierOutstandingPaise || 0) / 100 : 0;
+  const customerDues = isLive && liveData ? (liveData.dues?.customerOutstandingPaise || 0) / 100 : demoSales.reduce((sum, bill) => sum + balance(state, bill), 0);
+  const supplierDues = isLive && liveData ? (liveData.dues?.supplierOutstandingPaise || 0) / 100 : state.purchases.filter(bill => bill.status !== 'Draft' && bill.status !== 'Cancelled').reduce((sum, bill) => sum + balance(state, bill), 0);
 
   const activeJobsCount = isLive && liveData
     ? liveData.serviceJobs?.activeCount ?? 0
@@ -123,6 +130,11 @@ export default function Dashboard() {
 
   const demoPeriodBills = demoSales.filter(b => b.date >= summaryFrom && b.date <= summaryTo);
   const demoPeriodPayments = state.payments.filter(p => p.date >= summaryFrom && p.date <= summaryTo);
+  const demoOpeningDate = new Date(Date.parse(summaryFrom + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+  const demoCollections = demoPaymentTotals(demoPeriodPayments, ['Customer payment'], 'In');
+  const demoExpenses = demoPaymentTotals(demoPeriodPayments, ['Operating expense', 'Shop expense'], 'Out');
+  const demoSupplierPayments = demoPaymentTotals(demoPeriodPayments, ['Supplier payment'], 'Out');
+  const demoRefunds = demoPaymentTotals(demoPeriodPayments, ['Customer refund'], 'Out');
   const demoCashIn = demoPeriodPayments.filter(p => p.direction === 'In' && p.account === 'Cash').reduce((sum, p) => sum + p.amount, 0);
   const demoBankIn = demoPeriodPayments.filter(p => p.direction === 'In' && p.account !== 'Cash').reduce((sum, p) => sum + p.amount, 0);
   const demoCashOut = demoPeriodPayments.filter(p => p.direction === 'Out' && p.account === 'Cash').reduce((sum, p) => sum + p.amount, 0);
@@ -138,17 +150,18 @@ export default function Dashboard() {
           newGoodsPaise: Math.round(demoPeriodBills.filter(b => b.category === 'New goods').reduce((sum, bill) => sum + roundedTotal(bill), 0) * 100),
           usedGoodsPaise: Math.round(demoPeriodBills.filter(b => b.category === 'Used goods').reduce((sum, bill) => sum + roundedTotal(bill), 0) * 100),
           servicePaise: Math.round(demoPeriodBills.filter(b => b.category === 'Service').reduce((sum, bill) => sum + roundedTotal(bill), 0) * 100),
-          cashReceivedPaise: Math.round(demoCashIn * 100),
-          bankReceivedPaise: Math.round(demoBankIn * 100),
+          outstandingPaise: Math.round(demoPeriodBills.reduce((sum, bill) => sum + balance(state, bill), 0) * 100),
+          cashReceivedPaise: demoCollections.cashPaise,
+          bankReceivedPaise: demoCollections.bankPaise,
         },
-        expenses: {cashPaise: Math.round(demoCashOut * 100), bankPaise: Math.round(demoBankOut * 100), totalPaise: Math.round((demoCashOut + demoBankOut) * 100)},
-        collections: {cashPaise: Math.round(demoCashIn * 100), bankPaise: Math.round(demoBankIn * 100), totalPaise: Math.round((demoCashIn + demoBankIn) * 100)},
-        supplierPayments: {cashPaise: 0, bankPaise: 0, totalPaise: 0},
-        customerRefunds: {cashPaise: 0, bankPaise: 0, totalPaise: 0},
+        expenses: demoExpenses,
+        collections: demoCollections,
+        supplierPayments: demoSupplierPayments,
+        customerRefunds: demoRefunds,
         accountPosition: {
-          openingCashPaise: Math.round(accountBalance(state, 'Cash', summaryFrom) * 100),
-          openingBankPaise: Math.round(accountBalance(state, 'Bank account', summaryFrom) * 100),
-          openingCombinedPaise: Math.round((accountBalance(state, 'Cash', summaryFrom) + accountBalance(state, 'Bank account', summaryFrom)) * 100),
+          openingCashPaise: Math.round(accountBalance(state, 'Cash', demoOpeningDate) * 100),
+          openingBankPaise: Math.round(accountBalance(state, 'Bank account', demoOpeningDate) * 100),
+          openingCombinedPaise: Math.round((accountBalance(state, 'Cash', demoOpeningDate) + accountBalance(state, 'Bank account', demoOpeningDate)) * 100),
           cashInPaise: Math.round(demoCashIn * 100), bankInPaise: Math.round(demoBankIn * 100),
           cashOutPaise: Math.round(demoCashOut * 100), bankOutPaise: Math.round(demoBankOut * 100),
           closingCashPaise: Math.round(accountBalance(state, 'Cash', summaryTo) * 100),
@@ -234,7 +247,7 @@ export default function Dashboard() {
           <p>Sales and account activity for {overviewPeriod}.</p>
         </div>
         <div className="dashboard-kpi-grid">
-          <Stat label="Sales billed" value={shortMoney(overviewSalesTotal)} detail={`${overviewSalesCount} invoice${overviewSalesCount === 1 ? '' : 's'} in this period`} icon={<IndianRupee size={20} />} />
+          <Stat label="Net sales billed" value={shortMoney(overviewSalesTotal)} detail={`${overviewSalesCount} invoice${overviewSalesCount === 1 ? '' : 's'} in this period · includes dated adjustments and returns`} icon={<IndianRupee size={20} />} />
           <Stat label="Money received" value={shortMoney(overviewMoneyIn)} detail="All cash and bank inflows" icon={<ArrowDownCircle size={20} />} accent="green" />
           <Stat label="Money paid" value={shortMoney(overviewMoneyOut)} detail="All cash and bank outflows" icon={<ArrowUpCircle size={20} />} accent="orange" />
           <Stat label="Cash in drawer" value={shortMoney(overviewCashBalance)} detail={`Closing balance on ${periodSummary.dateTo}`} icon={<Wallet size={20} />} accent="blue" />
@@ -301,13 +314,14 @@ export default function Dashboard() {
             <span>Action centre</span>
             <h2 id="attention-title">Needs attention</h2>
           </div>
-          <p>Open only the work that needs a decision today.</p>
+          <p>{isLive ? 'Current company totals across all dates.' : 'Demo preview — sample data.'}</p>
         </div>
+        {isLive && liveData?.dataContext?.includesSeedData && <p className="notice">Includes the SEED DEC26 test records saved in this company.</p>}
       <div className="dashboard-attention-grid">
-        <Link href="/dues" className="attention-card"><HandCoins size={20}/><div><span>Customer dues</span><strong>{shortMoney(customerDues)}</strong><small>Amount still to collect</small></div><ArrowUpRight size={17}/></Link>
-        <Link href="/dues" className="attention-card"><ArrowOut size={20}/><div><span>Supplier dues</span><strong>{shortMoney(supplierDues)}</strong><small>Amount still to pay</small></div><ArrowUpRight size={17}/></Link>
-        <Link href="/services" className="attention-card"><Wrench size={20}/><div><span>Service work</span><strong>{String(activeJobsCount).padStart(2, '0')}</strong><small>{readyJobsCount} ready for collection</small></div><ArrowUpRight size={17}/></Link>
-        <Link href="/inventory" className="attention-card"><Package size={20}/><div><span>Low stock</span><strong>{String(lowStockCount).padStart(2, '0')}</strong><small>Products at reorder level</small></div><ArrowUpRight size={17}/></Link>
+        <Link href="/dues?type=customers" className="attention-card"><HandCoins size={20}/><div><span>Customer dues</span><strong>{money(customerDues)}</strong><small>Amount still to collect</small></div><ArrowUpRight size={17}/></Link>
+        <Link href="/dues?type=suppliers" className="attention-card"><ArrowOut size={20}/><div><span>Supplier dues</span><strong>{money(supplierDues)}</strong><small>Amount still to pay</small></div><ArrowUpRight size={17}/></Link>
+        <Link href="/services" className="attention-card"><Wrench size={20}/><div><span>Service work</span><strong>{activeJobsCount}</strong><small>{readyJobsCount} ready for collection</small></div><ArrowUpRight size={17}/></Link>
+        <Link href="/inventory" className="attention-card"><Package size={20}/><div><span>Low stock</span><strong>{lowStockCount}</strong><small>Products at reorder level</small></div><ArrowUpRight size={17}/></Link>
       </div>
       </section>
 
@@ -353,7 +367,7 @@ export default function Dashboard() {
               </thead>
               <tbody>
                 {recentInvoices.map((b: any) => (
-                  <tr key={b.id}>
+                  <tr key={b.id} data-record-href={'/sales/' + b.id}>
                     <td>
                       <Link className="record-link" href={'/sales/' + b.id}>
                         {b.invoiceNumber || b.id}

@@ -1,18 +1,22 @@
 'use client';
 import {businessDate} from '@/lib/business-date';
-import {useState, useEffect, useCallback} from 'react';
-import Link from 'next/link';
+import {useState, useEffect, useCallback, useRef} from 'react';
+import Link from '@/components/workspace-navigation';
 import {Plus, Pencil, ArrowUpRight, ChevronLeft, ChevronRight, UserPlus} from 'lucide-react';
 import {Enquiry, uid, money} from '@/lib/domain';
 import {useStore, PaginationResult} from './store';
 import {PageHead, Card, SearchBox, Btn, Modal, Field, Badge, Empty} from './ui';
-import {PersonForm} from './people';
+import {PersonForm} from './person-form';
+import {CustomerSelector} from './customer-selector';
 
 const cats = ['New laptop', 'Used laptop', 'PC build', 'Accessories', 'Other'];
 
 export default function Enquiries() {
   const {state, setState, notify, isLive, fetchEnquiriesPage, saveEnquiryApi} = useStore();
   const [q, setQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const requestRef = useRef(0);
+  useEffect(() => {const id = setTimeout(() => setDebouncedQ(q), 250); return () => clearTimeout(id);}, [q]);
   const [status, setStatus] = useState('All');
   const [cat, setCat] = useState('All');
   const [form, setForm] = useState<(Enquiry & {version?: number}) | null>(null);
@@ -30,6 +34,7 @@ export default function Enquiries() {
 
   const loadLiveEnquiries = useCallback(async () => {
     if (!isLive) return;
+    const request = ++requestRef.current;
     setLoading(true);
     try {
       const res = await fetchEnquiriesPage({
@@ -37,20 +42,21 @@ export default function Enquiries() {
         limit: 20,
         status: status === 'All' ? undefined : status,
         category: cat === 'All' ? undefined : cat,
-        search: q || undefined,
+        search: debouncedQ || undefined,
       });
-      setLiveData(res);
+      if (request === requestRef.current) setLiveData(res);
     } catch (err: any) {
-      notify(err.message || 'Failed to load enquiries.');
+      if (request === requestRef.current) notify(err.message || 'Failed to load enquiries.');
     } finally {
-      setLoading(false);
+      if (request === requestRef.current) setLoading(false);
     }
-  }, [isLive, page, status, cat, q, fetchEnquiriesPage, notify]);
+  }, [isLive, page, status, cat, debouncedQ, fetchEnquiriesPage, notify]);
 
   useEffect(() => {
     if (isLive) {
       loadLiveEnquiries();
     }
+    return () => {requestRef.current++;};
   }, [isLive, loadLiveEnquiries]);
 
   // Demo fallback
@@ -72,7 +78,7 @@ export default function Enquiries() {
     if (isLive) {
       setSaving(true);
       try {
-        const isEdit = liveData?.records.some((rec) => rec.id === form.id);
+        const isEdit = form.version !== undefined || liveData?.records.some((rec) => rec.id === form.id);
         const payload = {
           customerId: form.customerId,
           source: form.source || '',
@@ -193,7 +199,7 @@ export default function Enquiries() {
                 <tr key={e.id}>
                   <td>
                     <Link className="record-link" href={'/customers/' + e.customerId}>
-                      {getCustomerName(e.customerId)}
+                      {e.customerSnapshot?.name || getCustomerName(e.customerId)}
                     </Link>
                     <small>{e.id}</small>
                   </td>
@@ -283,18 +289,9 @@ export default function Enquiries() {
             <div className="form-body form-grid">
               <Field label="Customer">
                 <div className="field-with-action">
-                  <select
-                    required
-                    value={form.customerId}
-                    onChange={(e) => setForm({...form, customerId: e.target.value})}
-                  >
-                    <option value="">Select customer</option>
-                    {state.customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} {c.phone ? `(${c.phone})` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <CustomerSelector value={form.customerId}
+                    selected={form.customerSnapshot ? {id: form.customerId, ...form.customerSnapshot} : undefined}
+                    onChange={id => setForm({...form, customerId: id, customerSnapshot: undefined})} />
                   <button type="button" className="btn secondary" onClick={() => setNewCustomer(true)}>
                     <UserPlus size={15} /> Add customer
                   </button>
@@ -387,7 +384,7 @@ export default function Enquiries() {
         <PersonForm
           onClose={() => setNewCustomer(false)}
           onSuccess={(person) => {
-            if (person?.id && form) setForm({...form, customerId: person.id});
+            if (person?.id && form) setForm({...form, customerId: person.id, customerSnapshot: {name: person.name, phone: person.phone}});
           }}
         />
       )}

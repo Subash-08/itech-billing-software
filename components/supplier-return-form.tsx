@@ -1,7 +1,9 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 
 import {useEffect, useRef, useState} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {money, uid} from '@/lib/domain';
 import {useStore} from './store';
 import {Btn, Field, Modal} from './ui';

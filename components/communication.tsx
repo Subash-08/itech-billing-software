@@ -1,6 +1,8 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {useState, useEffect} from 'react';
-import {useSearchParams} from 'next/navigation';
+import {useSearchParams} from '@/components/workspace-navigation';
 import {MessageCircle, Copy, Eye, ExternalLink, Send} from 'lucide-react';
 import {useStore} from './store';
 import {money, balance} from '@/lib/domain';
@@ -106,7 +108,7 @@ export default function Communication() {
       </div>
 
       <div className="detail-grid">
-        <Card title="Compose customer message">
+        <Card title="Compose customer message" unsavedScope="customer-message">
           <div className="form-body stack">
             <Field label="Select customer">
               <select

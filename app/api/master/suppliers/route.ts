@@ -1,3 +1,4 @@
+import {timeOperation} from '@/server/request-timing';
 import {endpoint, requireIdentity, checkOrigin, jsonBody} from '@/server/auth';
 import {listSuppliers, createSupplier} from '@/server/master-service';
 import {SupplierInputSchema, PaginationQuerySchema} from '@/server/master-schema';
@@ -14,7 +15,7 @@ export async function GET(request: Request) {
       q: url.searchParams.get('q') || '',
       status: url.searchParams.get('status') || 'Active',
     });
-    return listSuppliers(identity, query);
+    return timeOperation('read', () => listSuppliers(identity, query));
   });
 }
 

@@ -1,3 +1,6 @@
+import {invoiceSettlementPresentation} from '@/lib/invoice-settlement';
+
+import {effectiveInvoiceTotalPaise, invoicePaymentStatus} from '@/lib/invoice-liability';
 import 'server-only';
 import {Db, ClientSession} from 'mongodb';
 import {AppError} from './db';
@@ -12,6 +15,7 @@ import {
   executeIdempotentTransaction,
 } from './purchase-service';
 import {signedAccountMovementPaise} from './account-initialization';
+import {getDatedInvoiceEvents} from './invoice-dated-events';
 import {todayInKolkata} from './purchase-schema';
 import {
   SaveProfitEntriesInput,
@@ -52,6 +56,8 @@ export async function checkDayActivity(
 ): Promise<{ hasActivity: boolean; reasons: string[] }> {
   const { start, end } = kolkataDayBounds(date);
   const reasons: string[] = [];
+  const correctionsCount = await col(db, 'invoiceAdjustments').countDocuments({tenantId, date}, session ? {session} : {});
+  if (correctionsCount > 0) reasons.push(`${correctionsCount} invoice adjustment(s)`);
 
   if (session) {
     // Sequential execution to avoid driver session multiplexing contention inside transactions
@@ -391,18 +397,20 @@ export async function getStartingBalancesForDate(
 }
 
 export async function getClosingDashboard(db: Db, identity: Identity, date: string) {
+  await assertPhase3MigrationComplete(db, identity.tenantId);
+  return readClosingDashboard(db, identity, date);
+}
+
+async function readClosingDashboard(db: Db, identity: Identity, date: string) {
   const tenantId = identity.tenantId;
-  await assertPhase3MigrationComplete(db, tenantId);
 
   const profitUnlocked = isProfitUnlocked(identity);
 
   // Check if already closed
-  const existingClosing = await col<DailyClosingDocument>(db, 'dailyClosings').findOne({
-    tenantId,
-    date,
-  });
-
-  const gate = await col(db, 'businessDayGates').findOne({_id: `DAY-${tenantId}`});
+  const [existingClosing, gate] = await Promise.all([
+    col<DailyClosingDocument>(db, 'dailyClosings').findOne({tenantId,date}),
+    col(db, 'businessDayGates').findOne({_id: `DAY-${tenantId}`}),
+  ]);
   const gateVersion = gate?.version || 0;
 
   if (existingClosing) {
@@ -431,9 +439,10 @@ export async function getClosingDashboard(db: Db, identity: Identity, date: stri
     draft,
     holidayRecord,
     startingBalances,
+    invoiceCorrections,
   ] = await Promise.all([
     col(db, 'invoices')
-      .find({tenantId, invoiceDate: date, status: 'Issued'})
+      .find({tenantId, invoiceDate: date, status: 'Issued'}, {projection:{invoiceNumber:1,archivedInvoiceNumber:1,invoiceDate:1,customerId:1,'customerSnapshot.name':1,totalPaise:1,originalTotalPaise:1,adjustmentTotalPaise:1,allocatedPaidPaise:1,allocatedReceiptPaise:1,allocatedAdvancePaise:1,allocatedCreditPaise:1,duePaise:1,paymentStatus:1,isCancelled:1,cancelledAt:1,'lines.quantity':1,'lines.returnedQuantity':1,manualProfitPaise:1,calculatedProfitPaise:1,profitCalculationStatus:1}})
       .toArray(),
     col(db, 'manualProfitAdjustments')
       .find({tenantId, date})
@@ -444,10 +453,11 @@ export async function getClosingDashboard(db: Db, identity: Identity, date: stri
     col(db, 'dailyClosingDrafts').findOne({tenantId, date}),
     col(db, 'businessHolidays').findOne({tenantId, date}),
     getStartingBalancesForDate(db, tenantId, date),
+    getDatedInvoiceEvents(db, tenantId, date, date),
   ]);
 
   // Aggregate invoices
-  let salesTotalPaise = 0;
+  let salesTotalPaise = invoiceCorrections.reduce((sum, adjustment) => sum + (adjustment.totalPaise || 0), 0);
   let rawTradingProfitPaise = 0;
   let pendingProfitCount = 0;
 
@@ -462,19 +472,25 @@ export async function getClosingDashboard(db: Db, identity: Identity, date: stri
 
     return {
       _id: inv._id,
-      invoiceNumber: inv.invoiceNumber,
+      invoiceNumber: inv.invoiceNumber || inv.archivedInvoiceNumber,
       invoiceDate: inv.invoiceDate,
       customerId: inv.customerId,
       customerName: inv.customerSnapshot?.name || 'Customer',
       totalPaise: inv.totalPaise,
+      originalTotalPaise: inv.originalTotalPaise ?? inv.totalPaise,
+      adjustmentTotalPaise: inv.adjustmentTotalPaise || 0,
+      effectiveTotalPaise: effectiveInvoiceTotalPaise(inv),
       allocatedPaidPaise: inv.allocatedPaidPaise || 0,
+      ...invoiceSettlementPresentation(inv),
       duePaise: inv.duePaise || 0,
-      paymentStatus: inv.paymentStatus || (inv.duePaise === 0 ? 'Paid' : 'Unpaid'),
+      paymentStatus: invoicePaymentStatus(inv),
       manualProfitPaise: profitUnlocked ? (inv.manualProfitPaise ?? null) : null,
       calculatedProfitPaise: profitUnlocked ? (inv.calculatedProfitPaise ?? null) : null,
       effectiveProfitPaise: profitUnlocked ? (profit ?? null) : null,
       profitCalculationStatus: inv.profitCalculationStatus || (inv.calculatedProfitPaise == null ? 'PendingDirectCost' : 'Automatic'),
       isProfitPending: profit === undefined || profit === null,
+      profitReadOnly: Boolean(inv.isCancelled || inv.cancelledAt ||
+        (profit != null && inv.lines?.some((line: any) => line.returnedQuantity > 0))),
     };
   });
 
@@ -490,10 +506,13 @@ export async function getClosingDashboard(db: Db, identity: Identity, date: stri
       _id: adj._id,
       date: adj.date,
       originalDocumentNumber: adj.originalDocumentNumber,
+      invoiceAmountAdjustmentPaise: invoiceCorrections.find(event => event._id === adj.triggerReference ||
+        (adj.triggerType === 'CustomerReturn' && event.returnId === adj.triggerReference))?.totalPaise ?? null,
       triggerType: adj.triggerType,
       triggerReference: adj.triggerReference,
       signedAdjustmentPaise: profitUnlocked ? (adj.signedAdjustmentPaise ?? null) : null,
       isPending,
+      profitReadOnly: !isPending && adj.status !== 'Reviewed',
       reason: adj.reason,
     };
   });
@@ -556,6 +575,8 @@ export async function getClosingDashboard(db: Db, identity: Identity, date: stri
     adjustments: adjustmentEntries,
     summary: {
       salesTotalPaise,
+      originalSalesTotalPaise: invoices.reduce((sum, inv) => sum + (inv.totalPaise || 0), 0),
+      salesAdjustmentPaise: invoiceCorrections.reduce((sum, event) => sum + (event.totalPaise || 0), 0),
       cashReceiptsPaise: cashInPaise,
       bankReceiptsPaise: bankInPaise,
       totalMoneyInPaise: cashInPaise + bankInPaise,
@@ -598,55 +619,53 @@ export async function saveProfitEntries(
 
   await assertPhase3MigrationComplete(db, tenantId);
 
-  const existing = await col(db, 'dailyClosings').findOne({tenantId, date});
-  if (existing) throw new AppError(400, 'This day is already closed and read-only.');
+  return executeIdempotentTransaction(db, identity, uid('PRF'), 'SaveProfitEntries', date, input, async session => {
+    await lockBusinessDay(db, session, tenantId, {date});
+    const existing = await col(db, 'dailyClosings').findOne({tenantId, date}, {session});
+    if (existing) throw new AppError(400, 'This day is already closed and read-only.');
 
-  for (const item of input.entries) {
-    if (item.type === 'Invoice') {
-      const res = await col(db, 'invoices').updateOne(
-        {_id: item.id, tenantId, invoiceDate: date},
-        {
-          $set: {manualProfitPaise: item.profitPaise, updatedAt: new Date(), updatedBy: identity.userId},
-          $inc: {version: 1},
+    for (const item of input.entries) {
+      if (item.type === 'Invoice') {
+        const res = await col(db, 'invoices').updateOne(
+          {_id: item.id, tenantId, invoiceDate: date, status: 'Issued', isCancelled: {$ne: true},
+            cancelledAt: null,
+            $or: [{manualProfitPaise: null, calculatedProfitPaise: null}, {'lines.returnedQuantity': {$not: {$gt: 0}}}]},
+          {
+            $set: {manualProfitPaise: item.profitPaise, updatedAt: new Date(), updatedBy: identity.userId},
+            $inc: {version: 1},
+          }, {session}
+        );
+        if (res.matchedCount === 0) {
+          throw new AppError(404, `Invoice ${item.id} not found on date ${date}.`);
         }
-      );
-      if (res.matchedCount === 0) {
-        throw new AppError(404, `Invoice ${item.id} not found on date ${date}.`);
-      }
-    } else if (item.type === 'Return' || item.type === 'Adjustment') {
-      const res = await col(db, 'manualProfitAdjustments').updateOne(
-        {_id: item.id, tenantId, date},
-        {
-          $set: {
-            signedAdjustmentPaise: item.profitPaise,
-            status: 'Reviewed',
-            updatedAt: new Date(),
-            updatedBy: identity.userId,
-          },
+      } else if (item.type === 'Return' || item.type === 'Adjustment') {
+        const res = await col(db, 'manualProfitAdjustments').updateOne(
+          {_id: item.id, tenantId, date, $or: [{signedAdjustmentPaise: null}, {status: 'Reviewed'}]},
+          {
+            $set: {
+              signedAdjustmentPaise: item.profitPaise,
+              status: 'Reviewed',
+              updatedAt: new Date(),
+              updatedBy: identity.userId,
+            },
+          }, {session}
+        );
+        if (res.matchedCount === 0) {
+          throw new AppError(404, `Profit adjustment ${item.id} not found on date ${date}.`);
         }
-      );
-      if (res.matchedCount === 0) {
-        throw new AppError(404, `Profit adjustment ${item.id} not found on date ${date}.`);
       }
     }
-  }
 
-  // Increment businessDayGate version to track modification
-  await col(db, 'businessDayGates').updateOne(
-    {_id: `DAY-${tenantId}`, tenantId},
-    {$inc: {version: 1}, $setOnInsert: {closedThrough: null}},
-    {upsert: true}
-  );
+    await recordAudit(db, {
+      identity,
+      action: 'Update',
+      entityType: 'dailyClosing',
+      entityId: date,
+      detail: `Updated profit entries for ${date} (${input.entries.length} items)`,
+    }, session);
 
-  await recordAudit(db, {
-    identity,
-    action: 'Update',
-    entityType: 'dailyClosing',
-    entityId: date,
-    detail: `Updated profit entries for ${date} (${input.entries.length} items)`,
+    return {success: true, updatedCount: input.entries.length};
   });
-
-  return {success: true, updatedCount: input.entries.length};
 }
 
 export async function saveReconciliationDraft(
@@ -795,7 +814,7 @@ export async function closeBusinessDay(
             action: 'Close',
             entityType: 'dailyClosing',
             entityId: date,
-            detail: `Closed ${date} as holiday. Balances carried forward: Cash ₹${(startBal.cashPaise / 100).toFixed(2)}, Bank ₹${(startBal.bankPaise / 100).toFixed(2)}`,
+            detail: `Closed ${date} as holiday. Balances carried forward: Cash â‚¹${(startBal.cashPaise / 100).toFixed(2)}, Bank â‚¹${(startBal.bankPaise / 100).toFixed(2)}`,
           },
           session
         );
@@ -877,14 +896,14 @@ export async function closeBusinessDay(
       if (input.cashCountPaise !== expectedCashPaise) {
         throw new AppError(
           400,
-          `Physical cash count (₹${(input.cashCountPaise / 100).toFixed(2)}) does not match expected ledger closing (₹${(expectedCashPaise / 100).toFixed(2)}). Difference: ₹${((input.cashCountPaise - expectedCashPaise) / 100).toFixed(2)}.`
+          `Physical cash count (â‚¹${(input.cashCountPaise / 100).toFixed(2)}) does not match expected ledger closing (â‚¹${(expectedCashPaise / 100).toFixed(2)}). Difference: â‚¹${((input.cashCountPaise - expectedCashPaise) / 100).toFixed(2)}.`
         );
       }
 
       if (input.bankCountPaise !== expectedBankPaise) {
         throw new AppError(
           400,
-          `Bank count (₹${(input.bankCountPaise / 100).toFixed(2)}) does not match expected bank closing (₹${(expectedBankPaise / 100).toFixed(2)}). Difference: ₹${((input.bankCountPaise - expectedBankPaise) / 100).toFixed(2)}.`
+          `Bank count (â‚¹${(input.bankCountPaise / 100).toFixed(2)}) does not match expected bank closing (â‚¹${(expectedBankPaise / 100).toFixed(2)}). Difference: â‚¹${((input.bankCountPaise - expectedBankPaise) / 100).toFixed(2)}.`
         );
       }
 
@@ -897,7 +916,8 @@ export async function closeBusinessDay(
         .find({tenantId, date}, {session})
         .toArray();
 
-      let salesTotalPaise = 0;
+      const invoiceCorrections = await getDatedInvoiceEvents(db, tenantId, date, date, session);
+      let salesTotalPaise = invoiceCorrections.reduce((sum, adjustment) => sum + (adjustment.totalPaise || 0), 0);
       let tradingProfitPaise = 0;
       for (const inv of invoices) {
         salesTotalPaise += inv.totalPaise || 0;
@@ -947,7 +967,7 @@ export async function closeBusinessDay(
           action: 'Close',
           entityType: 'dailyClosing',
           entityId: date,
-          detail: `Daily closing completed for ${date}. All accounts reconciled. Cash: ₹${(expectedCashPaise / 100).toFixed(2)}, Bank: ₹${(expectedBankPaise / 100).toFixed(2)}`,
+          detail: `Daily closing completed for ${date}. All accounts reconciled. Cash: â‚¹${(expectedCashPaise / 100).toFixed(2)}, Bank: â‚¹${(expectedBankPaise / 100).toFixed(2)}`,
         },
         session
       );
@@ -987,24 +1007,14 @@ export async function listClosings(
   const pagedDays = days.slice(skip, skip + limit);
 
   // Fetch closings for these days
-  const closings = await col<DailyClosingDocument>(db, 'dailyClosings')
-    .find({tenantId, date: {$in: pagedDays}})
-    .toArray();
-  const closingMap = new Map<string, DailyClosingDocument>();
-  for (const c of closings) closingMap.set(c.date, c);
-
-  const holidays = await col(db, 'businessHolidays')
-    .find({tenantId, date: {$in: pagedDays}})
-    .toArray();
-  const holidayMap = new Map<string, any>();
-  for (const h of holidays) holidayMap.set(h.date, h);
-
-  // One batched ledger read supplies the extra audit columns without adding
-  // per-day database queries to the closing-history page.
-  const pageMovements = await col(db, 'accountMovements')
-    .find({tenantId, date: {$in: pagedDays}})
-    .project({date: 1, account: 1, sourceType: 1, qty: 1, amountPaise: 1, direction: 1})
-    .toArray();
+  const [closings, holidays, pageMovements] = await Promise.all([
+    col<DailyClosingDocument>(db, 'dailyClosings').find({tenantId, date: {$in: pagedDays}}).toArray(),
+    col(db, 'businessHolidays').find({tenantId, date: {$in: pagedDays}}).toArray(),
+    col(db, 'accountMovements').find({tenantId, date: {$in: pagedDays}})
+      .project({date: 1, account: 1, sourceType: 1, qty: 1, amountPaise: 1, direction: 1}).toArray(),
+  ]);
+  const closingMap = new Map(closings.map(c => [c.date, c]));
+  const holidayMap = new Map(holidays.map(h => [h.date, h]));
   const movementByDate = new Map<string, {
     cashDeltaPaise: number;
     bankDeltaPaise: number;
@@ -1055,7 +1065,7 @@ export async function listClosings(
       }
 
       // Open or unmapped day
-      const dash = await getClosingDashboard(db, identity, date);
+      const dash = await readClosingDashboard(db, identity, date);
       if (dash.isClosed && dash.closing) {
         return {
           date,
@@ -1441,7 +1451,7 @@ export async function bulkCloseHolidays(
           action: 'BulkCloseHolidays',
           entityType: 'dailyClosing',
           entityId: `${input.fromDate}_${input.toDate}`,
-          detail: `Bulk closed ${batchDates.length} inactive day(s) from ${input.fromDate} to ${input.toDate} as holiday. Reason: ${input.reason}. Balances carried forward: Cash ₹${(startBal.cashPaise / 100).toFixed(2)}, Bank ₹${(startBal.bankPaise / 100).toFixed(2)}.`,
+          detail: `Bulk closed ${batchDates.length} inactive day(s) from ${input.fromDate} to ${input.toDate} as holiday. Reason: ${input.reason}. Balances carried forward: Cash â‚¹${(startBal.cashPaise / 100).toFixed(2)}, Bank â‚¹${(startBal.bankPaise / 100).toFixed(2)}.`,
         },
         session
       );

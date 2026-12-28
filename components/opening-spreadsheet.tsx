@@ -1,4 +1,6 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 
 import {useState} from 'react';
 import {Btn, Field, Modal, download} from './ui';
@@ -25,6 +27,7 @@ export default function OpeningSpreadsheet({kind, cutoff, onClose, onAdd}: Props
   const endpoint = '/api/master/opening/spreadsheet?kind=' + kind;
   const label = kind === 'stock' ? 'opening stock' : 'opening payables';
   const ready = rows.filter(row => !('error' in row));
+  const invalid = rows.length - ready.length;
 
   async function request(template: boolean) {
     if (busy || (!file && !template)) return;
@@ -56,7 +59,8 @@ export default function OpeningSpreadsheet({kind, cutoff, onClose, onAdd}: Props
   return (
     <Modal title={`Import ${label}`} onClose={onClose} wide>
       <div className="form-body stack">
-        <p>Preview your file, then copy the ready rows into Opening Setup. Use Save draft there to keep them.</p>
+        <p>Preview your file and fix any errors before adding rows. Existing opening balances stay unchanged. Use Save draft in Opening Setup to keep the added rows.</p>
+        {kind === 'stock' && <p><strong>Upload the opening-stock file here.</strong> It needs an “Opening stock” sheet with Product ID, Quantity, Unit cost before GST (₹), Received date and Serial numbers. Product-list files go in Import product list.</p>}
         <div className="actions">
           <Btn secondary disabled={busy} onClick={() => void request(true)}>Download template</Btn>
         </div>
@@ -68,6 +72,7 @@ export default function OpeningSpreadsheet({kind, cutoff, onClose, onAdd}: Props
           }}/>
         </Field>
         {error && <div className="notice" role="alert">{error}</div>}
+        {!!rows.length && <p role="status">{ready.length} ready · {invalid} to fix. {invalid ? 'Correct the file and preview again.' : 'Review the rows before adding.'}</p>}
         {!!rows.length && <div className="table-wrap">
           <table>
             <thead><tr><th>Row</th><th>Item</th><th>Preview</th></tr></thead>
@@ -81,7 +86,7 @@ export default function OpeningSpreadsheet({kind, cutoff, onClose, onAdd}: Props
       </div>
       <div className="form-actions">
         <Btn secondary disabled={!file || busy} onClick={() => void request(false)}>{busy ? 'Working…' : 'Preview rows'}</Btn>
-        <Btn disabled={busy || !ready.length || previewCutoff !== cutoff} onClick={() => {
+        <Btn disabled={busy || !!invalid || !ready.length || previewCutoff !== cutoff} onClick={() => {
           const issue = onAdd(ready);
           if (issue) setError(issue);
           else onClose();

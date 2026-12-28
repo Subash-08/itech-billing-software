@@ -1,6 +1,8 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
 
-import Link from 'next/link';
+
+import Link from '@/components/workspace-navigation';
 import {useEffect, useState, type FormEvent} from 'react';
 import {Download, FileSpreadsheet, Upload} from 'lucide-react';
 import {
@@ -113,7 +115,7 @@ export function InventoryExportDialog({filters, profitUnlocked, onClose, onCsv}:
         </select>
       </Field>}
       <div className="inventory-excel-option">
-        <div><strong>Catalogue for editing</strong><p>Download product IDs and editable fields. Upload changes through Import Excel.</p></div>
+        <div><strong>Product list</strong><p>Download product IDs and product details for reference.</p></div>
         <Btn secondary disabled={busy} onClick={() => void exportFile('catalogue')}><Download size={16} /> Download Excel</Btn>
       </div>
       <div className="inventory-excel-option">
@@ -137,7 +139,7 @@ export function InventoryImportDialog({openingFinalized, onClose, onApplied}: {
   onClose: () => void;
   onApplied: () => void;
 }) {
-  const [mode, setMode] = useState<Mode>('add');
+  const mode: Mode = 'add';
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [selection, setSelection] = useState<number[]>([]);
@@ -213,16 +215,11 @@ export function InventoryImportDialog({openingFinalized, onClose, onApplied}: {
   const pageCount = Math.max(1, Math.ceil((draft?.rows.length || 0) / rowLimit));
   const shown = draft?.rows.slice((page - 1) * rowLimit, page * rowLimit) || [];
 
-  return <Modal wide title={draft ? 'Review Excel import' : 'Import inventory Excel'} onClose={() => { if (!busy) onClose(); }}>
+  return <Modal wide title={draft ? 'Review opening products' : 'Import opening products'} onClose={() => { if (!busy) onClose(); }}>
     <div className="form-body inventory-excel-stack">
       {!draft ? <>
         <form className="inventory-excel-stack" onSubmit={upload}>
-          <Field label="What do you want to do?">
-            <select value={mode} onChange={event => setMode(event.target.value as Mode)} disabled={busy}>
-              <option value="add">Add products</option>
-              <option value="update">Update existing products</option>
-            </select>
-          </Field>
+          <p>Add new product details before finalizing Opening Setup. Existing products cannot be updated through Excel. Quantities and serials are imported separately.</p>
           <div className="inventory-excel-option">
             <div><strong>{mode === 'add' ? 'Start with the product template' : 'Edit the catalogue workbook'}</strong>
               <p>{mode === 'add' ? 'Add catalogue details for new products. Stock is recorded separately.' : 'Keep the Product ID and revision columns. Leave a cell empty to keep its current value.'}</p>
@@ -275,14 +272,14 @@ export function InventoryImportDialog({openingFinalized, onClose, onApplied}: {
           })} />
         : <>
           {!!ready.length && <div className="actions"><Btn secondary disabled={busy} onClick={() =>
-            setSelection(selection.length === ready.length ? [] : ready.map(row => row.rowNumber))
-          }>{selection.length === ready.length ? 'Clear selection' : 'Select ready rows'}</Btn></div>}
+            setSelection(selection.length ? [] : ready.slice(0, rowLimit).map(row => row.rowNumber))
+          }>{selection.length ? 'Clear selection' : 'Select up to 25 ready rows'}</Btn><small>Create up to 25 products at a time. Remaining rows stay in this saved import.</small></div>}
           <div className="table-wrap">
             <table className="inventory-excel-table">
               <thead><tr><th scope="col">Apply</th><th scope="col">Row</th><th scope="col">Product / changes</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
               <tbody>
                 {shown.map(row => <tr key={row.rowNumber}>
-                  <td>{row.status === 'Ready' && <input type="checkbox" checked={selection.includes(row.rowNumber)} disabled={busy}
+                  <td>{row.status === 'Ready' && <input type="checkbox" checked={selection.includes(row.rowNumber)} disabled={busy || (selection.length >= rowLimit && !selection.includes(row.rowNumber))}
                     aria-label={'Select row ' + row.rowNumber} onChange={event => setSelection(current => event.target.checked
                       ? [...current, row.rowNumber]
                       : current.filter(number => number !== row.rowNumber),
@@ -327,7 +324,7 @@ export function InventoryImportDialog({openingFinalized, onClose, onApplied}: {
                 ? count + (count === 1 ? ' row applied.' : ' rows applied.')
                 : 'No rows applied. Review the row status for details.');
             })}>
-              {draft.mode === 'add' ? 'Publish selected products' : 'Apply selected updates'}
+              Create selected products
               {selection.length ? ' (' + selection.length + ')' : ''}
             </Btn>
           </div>

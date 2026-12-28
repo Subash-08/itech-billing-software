@@ -6,6 +6,7 @@ import {recordAudit} from './audit';
 import {uid} from '../lib/domain';
 import {todayInKolkata} from './purchase-schema';
 import {sumSalePaise} from './sales-calculations';
+import {effectiveInvoiceTotalPaise} from '../lib/invoice-liability';
 import {
   RecordCustomerReceiptInput,
   AllocateCustomerAdvanceInput,
@@ -228,7 +229,7 @@ export async function recordCustomerReceipt(
               _id: alloc.targetId,
               tenantId,
               customerId: input.customerId,
-              status: 'Issued',
+              status: 'Issued', isCancelled: {$ne: true},
               duePaise: {$gte: alloc.amountPaise},
             },
             {
@@ -387,7 +388,7 @@ export async function allocateCustomerAdvance(
               _id: alloc.targetId,
               tenantId,
               customerId: advance.customerId,
-              status: 'Issued',
+              status: 'Issued', isCancelled: {$ne: true},
               duePaise: {$gte: alloc.amountPaise},
             },
             {
@@ -466,6 +467,7 @@ export async function refundCustomerAdvance(
     input.advanceId,
     input,
     async (session: ClientSession) => {
+      await assertSalePostingDay(db, tenantId, input.refundDate, session);
       const advance = await col<CustomerAdvanceDocument>(db, 'customerAdvances').findOne(
         {
           _id: input.advanceId,
@@ -577,7 +579,7 @@ async function restoreCustomerAllocationTarget(db: Db, identity: Identity, alloc
 
   if (alloc.targetType === 'Invoice') {
     const invoice = await col<InvoiceDocument>(db, 'invoices').findOne(
-      {_id: alloc.targetId, tenantId, customerId: alloc.customerId, status: 'Issued'},
+      {_id: alloc.targetId, tenantId, customerId: alloc.customerId, status: 'Issued', isCancelled: {$ne: true}},
       {session}
     );
     if (!invoice) throw new AppError(409, 'Allocation target invoice is unavailable.');
@@ -588,7 +590,7 @@ async function restoreCustomerAllocationTarget(db: Db, identity: Identity, alloc
     const advance = Math.max(invoice.allocatedAdvancePaise ?? 0, paid - (invoice.allocatedReceiptPaise ?? 0));
     const remainingPaid = paid - alloc.amountPaise;
     const due = invoice.duePaise + alloc.amountPaise;
-    const maxDueAllowed = (invoice.originalTotalPaise ?? invoice.totalPaise) - (invoice.allocatedCreditPaise ?? 0);
+    const maxDueAllowed = effectiveInvoiceTotalPaise(invoice) - (invoice.allocatedCreditPaise ?? 0);
 
     if (remainingPaid < 0 || due > maxDueAllowed || (alloc.sourceType === 'Receipt' ? receipt : advance) < alloc.amountPaise) {
       if (returned) {
@@ -854,6 +856,10 @@ export async function reverseCustomerAllocation(
           throw new AppError(409, 'Source advance is unavailable or reversed.');
         }
         const after = adv.remainingAmountPaise + alloc.amountPaise;
+        if (!Number.isSafeInteger(after) || !Number.isSafeInteger(adv.originalAmountPaise) ||
+          adv.remainingAmountPaise < 0 || after > adv.originalAmountPaise) {
+          throw new AppError(409, 'Source advance balance needs reconciliation.');
+        }
         const status = deriveCustomerAdvanceStatus(adv.originalAmountPaise, after);
         await col(db, 'customerAdvances').updateOne(
           {_id: adv._id, tenantId},
@@ -866,6 +872,9 @@ export async function reverseCustomerAllocation(
       } else if (alloc.sourceType === 'Receipt') {
         const source = await col(db, 'customerReceipts').findOne({_id: alloc.sourceId, tenantId, customerId: alloc.customerId, isReversed: false}, {session});
         if (!source) throw new AppError(409, 'Source receipt is unavailable or reversed.');
+        if (!Number.isSafeInteger(source.totalAmountPaise) || alloc.amountPaise > source.totalAmountPaise) {
+          throw new AppError(409, 'Source receipt amount needs reconciliation.');
+        }
 
         // Receipt allocation reversal frees previously applied funds as an available customer advance
         const advId = uid('ADV');
@@ -1110,6 +1119,7 @@ export async function getCustomerStatement(
     priorRefundReversals,
     priorReturns,
     opening,
+    priorAdjustments,
   ] = await Promise.all([
     col<InvoiceDocument>(db, 'invoices').aggregate([
       {$match: {tenantId, customerId, status: 'Issued', invoiceDate: {$lt: fromDate}}},
@@ -1139,12 +1149,16 @@ export async function getCustomerStatement(
       {$match: {tenantId, customerId}},
       {$group: {_id: null, sum: {$sum: '$originalAmountPaise'}}},
     ]).next(),
+    col(db, 'invoiceAdjustments').aggregate([
+      {$match: {tenantId, customerId, date: {$lt: fromDate}}},
+      {$group: {_id: null, sum: {$sum: '$totalPaise'}}},
+    ]).next(),
   ]);
 
   const openingPaise = opening?.sum ?? 0;
   const priorDebit = (priorInvoices?.sum ?? 0) + (priorReceiptReversals?.sum ?? 0) + (priorRefunds?.sum ?? 0) + openingPaise;
   const priorCredit = (priorReceipts?.sum ?? 0) + (priorRefundReversals?.sum ?? 0) + (priorReturns?.sum ?? 0);
-  const balanceBeforePagePaise = priorDebit - priorCredit;
+  const balanceBeforePagePaise = priorDebit - priorCredit + (priorAdjustments?.sum ?? 0);
 
   // Retrieve transactions in the date range
   const [
@@ -1155,6 +1169,7 @@ export async function getCustomerStatement(
     reversedRefundsInRange,
     returns,
     openingReceivablesInRange,
+    adjustments,
   ] = await Promise.all([
     col<InvoiceDocument>(db, 'invoices').find({
       tenantId, customerId, status: 'Issued',
@@ -1184,12 +1199,13 @@ export async function getCustomerStatement(
       tenantId, customerId,
       date: {$gte: fromDate, $lte: toDate},
     }).toArray(),
+    col(db, 'invoiceAdjustments').find({tenantId, customerId, date: {$gte: fromDate, $lte: toDate}}).toArray(),
   ]);
 
   type StatementEntry = {
     id: string;
     date: string;
-    type: 'Invoice' | 'Receipt' | 'ReceiptReversal' | 'Refund' | 'RefundReversal' | 'Return' | 'OpeningReceivable';
+    type: 'Invoice' | 'Receipt' | 'ReceiptReversal' | 'Refund' | 'RefundReversal' | 'Return' | 'OpeningReceivable' | 'Adjustment';
     reference: string;
     description: string;
     debitPaise: number;
@@ -1199,11 +1215,18 @@ export async function getCustomerStatement(
   };
 
   const rawEntries: StatementEntry[] = [
+    ...adjustments.map((adjustment: any) => ({
+      id: adjustment._id, date: adjustment.date, type: 'Adjustment' as const,
+      reference: adjustment.adjustmentNumber || adjustment._id,
+      description: `${adjustment.reason} (${adjustment.invoiceNumber || adjustment.invoiceId})`,
+      debitPaise: Math.max(0, adjustment.totalPaise), creditPaise: Math.max(0, -adjustment.totalPaise),
+      runningBalancePaise: 0, createdAt: adjustment.createdAt,
+    })),
     ...invoices.map(inv => ({
       id: inv._id,
       date: inv.invoiceDate,
       type: 'Invoice' as const,
-      reference: inv.invoiceNumber || inv._id,
+      reference: inv.invoiceNumber || inv.archivedInvoiceNumber || inv._id,
       description: `Sales Invoice (${inv.lines?.length || 0} items)`,
       debitPaise: inv.totalPaise,
       creditPaise: 0,

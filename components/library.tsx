@@ -1,7 +1,7 @@
 'use client';
 import {businessDate} from '@/lib/business-date';
 import {useState, useEffect, useCallback} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {Upload, FileText, ArrowUpRight, Eye} from 'lucide-react';
 import {uid, Attachment, Bill} from '@/lib/domain';
 import {uploadFile} from '@/lib/upload';

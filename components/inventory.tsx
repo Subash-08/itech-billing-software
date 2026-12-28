@@ -1,16 +1,22 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {CustomerSelector} from './customer-selector';
+import {inventorySpreadsheetImportEnabled} from '@/lib/inventory-import-feature';
 import {businessDate} from '@/lib/business-date';
 import {isLocked} from '@/lib/closing';
 import dynamic from 'next/dynamic';
-import {useRouter} from 'next/navigation';
+import {useRouter} from '@/components/workspace-navigation';
+import {requestDiscardChanges, markChangesSaved} from './unsaved-changes';
 import {purchaseLineBalances} from '@/lib/settlement';
 import {lineTotal} from '@/lib/domain';
 import {ReactNode, useState, useEffect} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {Plus, Pencil, ArrowUpRight, ArrowLeft, Package, Download, Boxes, PackageCheck, TriangleAlert, Upload} from 'lucide-react';
 import {Product, available, reserved, uid, money, activeReservation, dateLabel} from '@/lib/domain';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, SearchBox, Badge, Empty, csvDownload} from './ui';
+import {LoadingSkeleton} from './loading-skeleton';
 import {mapProductFromApi} from '@/lib/mappers';
 import PricingHelper from './pricing-helper';
 
@@ -54,8 +60,7 @@ function ProductFrame({
 }
 
 export function ProductForm({product, onClose, page = false}: {product?: Product; onClose: () => void; page?: boolean}) {
-  const {state, setState, notify, isLive, saveProductApi, fetchSuppliersPage} = useStore();
-  const [supplierChoices, setSupplierChoices] = useState(state.suppliers);
+  const {state, setState, notify, isLive, saveProductApi} = useStore();
   const [customCategory, setCustomCategory] = useState(false);
   const [f, setF] = useState<Product>(
     product || {
@@ -86,10 +91,6 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (!isLive) return;
-    fetchSuppliersPage({limit: 100}).then((result) => setSupplierChoices(result.records)).catch(() => {});
-  }, [isLive, fetchSuppliersPage]);
 
   function set(k: string, v: unknown) {
     setF((x) => ({...x, [k]: v}));
@@ -97,7 +98,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
 
   return (
     <ProductFrame page={page} title={product ? 'Edit product' : 'New product'} onClose={onClose}>
-      <form
+      <form data-unsaved-scope="product-form"
         onSubmit={async (e) => {
           e.preventDefault();
           const serials = serialText
@@ -142,7 +143,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
               product?.id
             );
             setSaving(false);
-            if (ok) onClose();
+            if (ok) {if (page) markChangesSaved('[data-unsaved-scope="product-form"]'); onClose();}
             return;
           }
           const valued = {...f, price: priceCalc.total, cost: costCalc.total};
@@ -156,6 +157,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
                 : s.movements,
           }));
           notify('Product saved.');
+          if (page) markChangesSaved('[data-unsaved-scope="product-form"]');
           setSaving(false);
           onClose();
         }}
@@ -218,7 +220,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
             </Field>
             <div className="notice">
               {f.isSerialTracked
-                ? 'Every receipt, sale, stock adjustment and return must identify the exact serial number.'
+                ? 'Save the product first with zero stock. Enter one serial number per unit when receiving a purchase, adding opening stock or recording a stock adjustment. Sales and returns identify those same units.'
                 : 'Receipts and sales use quantities and stock lots. No serial number is requested.'}
               {product && ' Tracking mode cannot be changed after this product is used in stock or a business document.'}
             </div>
@@ -286,14 +288,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
               <input type="number" min="0" required value={f.low} onChange={(e) => set('low', +e.target.value)} />
             </Field>
             <Field label="Supplier">
-              <select value={f.supplier} onChange={(e) => set('supplier', e.target.value)}>
-                <option value="">No preferred supplier</option>
-                {supplierChoices.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+              <CustomerSelector kind="supplier" required={false} emptyLabel="No preferred supplier" value={f.supplier} onChange={id => set('supplier', id)} />
             </Field>
             {!product && !isLive && (
               <>
@@ -321,7 +316,7 @@ export function ProductForm({product, onClose, page = false}: {product?: Product
           {error && <p className="error">{error}</p>}
         </div>
         <div className="form-actions">
-          <Btn secondary onClick={onClose}>
+          <Btn secondary onClick={() => page ? requestDiscardChanges(onClose, document.querySelector<HTMLElement>('[data-unsaved-scope="product-form"]')) : onClose()}>
             Cancel
           </Btn>
           <Btn disabled={saving} type="submit">
@@ -356,6 +351,10 @@ export default function Inventory({id}: {id?: string}) {
     fetchAuditHistoryApi,
   } = useStore();
   const [q, setQ] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState('');
+  useEffect(() => {const timer = window.setTimeout(() => setDebouncedSearch(q.trim()), 250); return () => window.clearTimeout(timer);}, [q]);
   const [category, setCategory] = useState('All');
   const [stock, setStock] = useState('All stock');
   const [excelDialog, setExcelDialog] = useState<'import' | 'export' | null>(null);
@@ -561,29 +560,33 @@ export default function Inventory({id}: {id?: string}) {
   useEffect(() => {
     if (isLive && !id) {
       let active = true;
+      setListLoading(true);setListError('');
       fetchProductsPage({
         page,
         limit: 10,
-        q: q.trim() || undefined,
+        q: debouncedSearch || undefined,
         category: category === 'All' ? undefined : category,
         stock: stock === 'Used products' ? 'Used' : stock,
       })
         .then((res) => { if (active) setServerData(res); })
-        .catch(() => {});
+        .catch(() => {if (active) setListError('Could not load inventory. Change a filter or refresh to retry.');})
+        .finally(() => {if (active) setListLoading(false);});
       return () => { active = false; };
     }
-  }, [isLive, page, q, category, stock, id, fetchProductsPage, excelRevision]);
+  }, [isLive, page, debouncedSearch, category, stock, id, fetchProductsPage, excelRevision]);
 
   useEffect(() => {
     if (!isLive || !id || id === 'new') return;
-    setDetailLoading(true);
+    let active = true;
+    setDetailLoading(true);setDetailProduct(null);
     fetch(`/api/master/products/${encodeURIComponent(id)}`)
       .then(async (res) => {
         if (!res.ok) throw new Error('Product not found');
-        setDetailProduct(mapProductFromApi(await res.json()));
+        const data = await res.json(); if (active) setDetailProduct(mapProductFromApi(data));
       })
-      .catch(() => setDetailProduct(null))
-      .finally(() => setDetailLoading(false));
+      .catch(() => {if (active) setDetailProduct(null);})
+      .finally(() => {if (active) setDetailLoading(false);});
+    return () => {active = false;};
   }, [isLive, id]);
 
   const list =
@@ -597,7 +600,7 @@ export default function Inventory({id}: {id?: string}) {
         );
 
   if (id === 'new') return <ProductForm page onClose={() => router.push('/inventory')} />;
-  if (id && isLive && detailLoading) return <Empty title="Loading product…" />;
+  if (id && isLive && detailLoading) return <LoadingSkeleton label="Loading product…" variant="detail" />;
   if (id && !p) return <Empty title="Product not found" />;
 
   const csvRows = p ? [p] : list;
@@ -622,8 +625,8 @@ export default function Inventory({id}: {id?: string}) {
         description={p ? `${p.id} · ${p.model}` : 'Know what’s in stock, what is available to sell and what needs reordering.'}
         actions={
           <>
-            {isLive && !p && <Btn secondary onClick={() => setExcelDialog('import')}>
-              <Upload size={16} /> Import Excel
+            {inventorySpreadsheetImportEnabled && isLive && openingStatus?.isFinalized === false && !p && <Btn secondary onClick={() => setExcelDialog('import')}>
+              <Upload size={16} /> Import opening products
             </Btn>}
             <Btn secondary onClick={isLive ? () => setExcelDialog('export') : exportCsv}>
               <Download size={16} />
@@ -1149,7 +1152,7 @@ export default function Inventory({id}: {id?: string}) {
                 </thead>
                 <tbody>
                   {list.map((p) => (
-                    <tr key={p.id}>
+                    <tr key={p.id} data-record-href={'/inventory/' + p.id}>
                       {isLive && <td><input type="checkbox" aria-label={'Select ' + p.name}
                         checked={selectedProducts.includes(p.id)}
                         disabled={selectedProducts.length >= maxSelectedForWorkbook && !selectedProducts.includes(p.id)}
@@ -1188,7 +1191,7 @@ export default function Inventory({id}: {id?: string}) {
                 </tbody>
               </table>
             </div>
-            {!list.length && <Empty />}
+            {listError && <div role="alert" className="notice">{listError}</div>}{!list.length && (listLoading ? <LoadingSkeleton compact label="Loading inventory…" /> : <Empty />)}
             <div className="table-footer">
               <span>
                 {isLive && serverData
@@ -1212,7 +1215,7 @@ export default function Inventory({id}: {id?: string}) {
           </Card>
         </>
       )}
-      {excelDialog === 'import' && <InventoryImportDialog
+      {inventorySpreadsheetImportEnabled && !openingStatus?.isFinalized && excelDialog === 'import' && <InventoryImportDialog
         openingFinalized={Boolean(openingStatus?.isFinalized)}
         onClose={() => setExcelDialog(null)}
         onApplied={() => {

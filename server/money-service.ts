@@ -1,4 +1,6 @@
+import {invoiceSettlementPresentation} from '@/lib/invoice-settlement';
 import 'server-only';
+import {getDatedInvoiceEvents} from './invoice-dated-events';
 import {Db, ClientSession} from 'mongodb';
 import {AppError} from './db';
 import {Identity} from './security';
@@ -902,15 +904,17 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
       profitPaise: number | null;
       profitPending: boolean;
     }>;
+    invoiceAdjustments: Array<{_id: string; invoiceId: string; reference: string; reason: string; amountPaise: number}>;
   } | null = null;
 
   if (query.date) {
-    const [openingBal, dayMovements, dayInvoices, dayAdjustments, closing] = await Promise.all([
+    const [openingBal, dayMovements, dayInvoices, dayAdjustments, closing, invoiceAdjustments] = await Promise.all([
       getOpeningBalanceForDate(db, tenantId, query.date),
       col(db, 'accountMovements').find({tenantId, date: query.date}).toArray(),
       col(db, 'invoices').find({tenantId, invoiceDate: query.date, status: 'Issued'}).toArray(),
       col(db, 'manualProfitAdjustments').find({tenantId, date: query.date}).toArray(),
       col(db, 'dailyClosings').findOne({tenantId, date: query.date}),
+      getDatedInvoiceEvents(db, tenantId, query.date, query.date),
     ]);
 
     let dayCashInPaise = 0;
@@ -1028,20 +1032,33 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
       else calculatedTradingProfitPaise += invoiceProfit;
 
       const received = receiptByInvoice.get(inv._id) || {cashPaise: 0, bankPaise: 0};
+      const settlement = invoiceSettlementPresentation(inv);
       return {
         _id: inv._id,
-        invoiceNumber: inv.invoiceNumber || inv._id,
+        invoiceNumber: inv.invoiceNumber || inv.archivedInvoiceNumber || inv._id,
         customerName: inv.customerSnapshot?.name || 'Customer',
         businessCategory: inv.businessCategory || 'NewGoods',
         totalPaise,
         cashReceivedPaise: received.cashPaise,
         bankReceivedPaise: received.bankPaise,
         duePaise: inv.duePaise || 0,
-        paymentStatus: inv.paymentStatus || ((inv.duePaise || 0) === 0 ? 'Paid' : 'Unpaid'),
+        paymentStatus: settlement.isCancelled ? 'Cancelled' : settlement.returnStatus || settlement.settlementLabel,
         profitPaise: profitUnlocked && !profitPending ? invoiceProfit : null,
         profitPending,
       };
     });
+
+    const correctedInvoiceIds = [...new Set(invoiceAdjustments.map(adjustment => adjustment.invoiceId))];
+    const correctedInvoices = correctedInvoiceIds.length ? await col(db, 'invoices').find({tenantId, _id: {$in: correctedInvoiceIds}},
+      {projection: {_id: 1, businessCategory: 1}}).toArray() : [];
+    const categoryByInvoice = new Map(correctedInvoices.map(invoice => [invoice._id, invoice.businessCategory]));
+    for (const adjustment of invoiceAdjustments) {
+      salesTotalPaise += adjustment.totalPaise;
+      const category = categoryByInvoice.get(adjustment.invoiceId);
+      if (category === 'UsedGoods') usedGoodsPaise += adjustment.totalPaise;
+      else if (category === 'Service') servicePaise += adjustment.totalPaise;
+      else newGoodsPaise += adjustment.totalPaise;
+    }
 
     for (const adjustment of dayAdjustments) {
       if (adjustment.signedAdjustmentPaise === undefined || adjustment.signedAdjustmentPaise === null) {
@@ -1096,6 +1113,8 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
         pendingCount: closing ? 0 : pendingProfitCount,
       },
       invoices: invoiceRows,
+      invoiceAdjustments: invoiceAdjustments.map(adjustment => ({_id: adjustment._id, invoiceId: adjustment.invoiceId,
+        reference: adjustment.adjustmentNumber || adjustment._id, reason: adjustment.reason, amountPaise: adjustment.totalPaise})),
     };
   }
 

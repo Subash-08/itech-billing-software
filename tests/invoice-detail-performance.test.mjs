@@ -1,0 +1,24 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),{transformSync}=require('next/dist/build/swc');
+test('invoice detail starts independent evidence reads together and retains full snapshot',async()=>{
+ const source=fs.readFileSync(new URL('../server/sales-service.ts',import.meta.url),'utf8');const a=source.indexOf('export async function getInvoice('),b=source.indexOf('// 8. Get Quotation',a);
+ const invoice={_id:'I',tenantId:'T',status:'Issued',totalPaise:82600,duePaise:72600,issuedSnapshot:{template:{name:'Original layout'},lines:[{quantity:1}]}};
+ const started=[],release=[];const pending=(name,value)=>{started.push(name);return new Promise(resolve=>release.push(()=>resolve(value)));};
+ const exports={};const code=transformSync(source.slice(a,b),{jsc:{parser:{syntax:'typescript'},target:'es2022'},module:{type:'commonjs'}}).code;
+ vm.runInNewContext(code,{exports,col:(_,name)=>name==='invoices'?{findOne:async()=>invoice}:{find:()=>({sort(){return this;},limit(){return this;},toArray:()=>pending(name,[{kind:name}])})},getPublicInvoiceAdjustments:()=>pending('adjustments',[{totalPaise:-10000}]),invoicePaymentStatus:()=> 'PartlyPaid',hasProfitAccess:()=>true,withoutPrivateProfitFields:x=>x});
+ const result=exports.getInvoice({}, {tenantId:'T'},'I');await new Promise(r=>setImmediate(r));
+ assert.deepEqual(started.sort(),['adjustments','customerReceipts','warranties']);release.forEach(fn=>fn());const data=await result;
+ assert.equal(data.invoice.issuedSnapshot,invoice.issuedSnapshot);assert.equal(data.invoice.totalPaise,82600);assert.equal(data.invoice.duePaise,72600);assert.equal(data.invoice.invoiceAdjustments[0].totalPaise,-10000);assert.equal(data.receipts.length,1);assert.equal(data.warranties.length,1);
+ started.length=0; release.length=0;
+ const workspace=exports.getInvoice({}, {tenantId:'T'},'I','workspace');
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(started.sort(),['adjustments','customerReceipts']);
+ release.forEach(fn=>fn());
+ assert.equal((await workspace).receipts.length,1);
+ started.length=0; release.length=0;
+ const invoiceOnly=exports.getInvoice({}, {tenantId:'T'},'I','invoice');
+ await new Promise(r=>setImmediate(r));
+ assert.deepEqual(started,['adjustments']);
+ release.forEach(fn=>fn());
+ assert.equal((await invoiceOnly).receipts.length,0);
+});

@@ -1,4 +1,5 @@
 import 'server-only';
+import {documentRoundOffPaise, type DocumentRoundingPolicy} from '../lib/document-rounding';
 import type {SaleLineCalculation} from '../lib/sale-line-calculation';
 export {calculateSaleLinePaise} from '../lib/sale-line-calculation';
 export type {SaleLineCalculationInput, SaleLineCalculation} from '../lib/sale-line-calculation';
@@ -32,7 +33,7 @@ export function splitSaleTax(taxPaise: number, taxMode: SaleTaxMode) {
 type DocumentCalculationLine = Pick<SaleLineCalculation,
   'grossPaise' | 'discountPaise' | 'taxableBasePaise' | 'taxPaise' | 'totalPaise'> & ReturnType<typeof splitSaleTax>;
 
-export function calculateSaleDocumentTotals(lines: DocumentCalculationLine[], roundOffPaise = 0) {
+export function calculateSaleDocumentTotals(lines: DocumentCalculationLine[], roundOffPaise = 0, roundingPolicy?: DocumentRoundingPolicy) {
   assertInteger('roundOffPaise', roundOffPaise);
   if (Math.abs(roundOffPaise) > 99 || !lines.length) throw new Error('Invalid document rounding or empty document.');
   for (const line of lines) {
@@ -52,10 +53,11 @@ export function calculateSaleDocumentTotals(lines: DocumentCalculationLine[], ro
     igstPaise: sumSalePaise([sum.igstPaise, line.igstPaise]),
     lineTotalPaise: sumSalePaise([sum.lineTotalPaise, line.totalPaise]),
   }), {grossPaise: 0, discountPaise: 0, taxableBasePaise: 0, taxPaise: 0, cgstPaise: 0, sgstPaise: 0, igstPaise: 0, lineTotalPaise: 0});
+  roundOffPaise = documentRoundOffPaise(totals.lineTotalPaise, roundOffPaise, roundingPolicy);
   const totalPaise = sumSalePaise([totals.lineTotalPaise, roundOffPaise]);
   if (!totals.lineTotalPaise && roundOffPaise) throw new Error('A zero-value bill cannot have a rounding adjustment.');
   if (totalPaise < 0) throw new Error('Document total cannot be negative.');
-  return {...totals, roundOffPaise, totalPaise};
+  return {...totals, roundOffPaise, totalPaise, ...(roundingPolicy ? {roundingPolicy} : {})};
 }
 
 /**

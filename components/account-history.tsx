@@ -1,8 +1,10 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {businessDate} from '@/lib/business-date';
 
 import {useState, useEffect, useRef} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {Download, Printer, Plus, AlertCircle, ArrowUpRight} from 'lucide-react';
 import {useStore} from './store';
 import {money, roundedTotal, credits, dateLabel} from '@/lib/domain';
@@ -10,7 +12,7 @@ import {purchaseLineBalances} from '@/lib/settlement';
 import SupplierSettlement from './supplier-settlement';
 import SupplierReturnForm from './supplier-return-form';
 import SupplierDeadline from './supplier-deadline';
-import {useSearchParams} from 'next/navigation';
+import {useSearchParams} from '@/components/workspace-navigation';
 import {Card, Btn, Badge, Field, Modal, csvDownload} from './ui';
 import {mapPurchaseFromApi} from '@/lib/mappers';
 
@@ -593,8 +595,8 @@ export default function AccountHistory({id, supplier = false, profile}: {id: str
               >
                 <div className="body-pad">
                   <h2>{amount === null ? '…' : money(amount)}</h2>
-                  <p>Net invoice value after return credits</p>
-                  <small>{count === null ? 'Loading live totals…' : `${count} ${count === 1 ? 'invoice' : 'invoices'}`}</small>
+                  <p>Invoice value after corrections and returns</p>
+                  <small>{count === null ? 'Loading live totals…' : `${count} non-cancelled ${count === 1 ? 'invoice' : 'invoices'}`}</small>
                 </div>
               </Card>
               );

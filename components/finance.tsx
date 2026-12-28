@@ -1,14 +1,15 @@
 'use client';
 import {businessDate} from '@/lib/business-date';
 import {useState, useEffect} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
+import {useSearchParams} from '@/components/workspace-navigation';
 import {Plus,ArrowLeftRight,Download,Wallet,Landmark,Check,LockKeyhole,Eye,CalendarDays} from 'lucide-react';
 import {uid,money,accountBalance,openingAccounts,Payment,roundedTotal,balance,Bill,Purchase} from '@/lib/domain';
 import {addPayment} from '@/lib/operations';
 import {useStore} from './store';
 import {PageHead,Card,Stat,Btn,Modal,Field,SearchBox,Badge,Empty,csvDownload} from './ui';
 import SupplierSettlement from './supplier-settlement';
-import {useRouter} from 'next/navigation';
+import {useRouter} from '@/components/workspace-navigation';
 import {PaymentDialog} from './payments';
 import {CustomerReceiptModal} from './sales-modals';
 export function MoneyForm({onClose,transfer=false}:{onClose:()=>void;transfer?:boolean}){const {run}=useStore();const [f,setF]=useState<Payment>({id:uid('PAY'),date:businessDate(),direction:transfer?'Transfer':'Out',account:'Cash',toAccount:'Bank account',amount:0,purpose:transfer?'Transfer':'Operating expense',reference:uid('EXP'),party:'Shop',note:''});return <Modal title={transfer?'Transfer between accounts':'Record money in / out'} onClose={onClose}><form onSubmit={e=>{e.preventDefault();if(run(s=>addPayment(s,f),'Transaction recorded. Account balances updated.'))onClose();}}><div className="form-body form-grid"><Field label="Transaction type"><select value={f.purpose} onChange={e=>setF({...f,purpose:e.target.value,direction:e.target.value==='Owner contribution'?'In':e.target.value==='Transfer'?'Transfer':'Out'})}>{['Operating expense','Owner withdrawal','Owner contribution','Transfer'].map(p=><option key={p}>{p}</option>)}</select></Field><Field label="Date"><input required type="date" max={businessDate()} value={f.date} onChange={e=>setF({...f,date:e.target.value})}/></Field><Field label={f.direction==='In'?'Receive into':'Pay from'}><select value={f.account} onChange={e=>setF({...f,account:e.target.value})}>{Object.keys(openingAccounts).map(a=><option key={a}>{a}</option>)}</select></Field>{f.direction==='Transfer'&&<Field label="Transfer to"><select value={f.toAccount} onChange={e=>setF({...f,toAccount:e.target.value})}>{Object.keys(openingAccounts).map(a=><option key={a}>{a}</option>)}</select></Field>}<Field label="Amount"><input required type="number" min="0.01" step="0.01" value={f.amount} onChange={e=>setF({...f,amount:+e.target.value})}/></Field><Field label="Person / payee"><input required value={f.party} onChange={e=>setF({...f,party:e.target.value})}/></Field><div className="full"><Field label="Reason / reference"><textarea required value={f.note} onChange={e=>setF({...f,note:e.target.value})}/></Field></div><div className="full notice">For customer or supplier payments, open the linked bill under Dues. This keeps each outstanding balance correct.</div></div><div className="form-actions"><Btn secondary onClick={onClose}>Cancel</Btn><Btn type="submit">Record transaction</Btn></div></form></Modal>;}
@@ -24,7 +25,10 @@ export function Dues() {
     updateInvoiceDueDateApi,
     updatePurchaseDueDateApi,
   } = useStore();
-  const [tab, setTab] = useState<'Customers' | 'Suppliers'>('Customers');
+  const searchParams = useSearchParams();
+  const requestedType = searchParams.get('type');
+  const [tab, setTab] = useState<'Customers' | 'Suppliers'>(() => requestedType === 'suppliers' ? 'Suppliers' : 'Customers');
+  useEffect(() => {setTab(requestedType === 'suppliers' ? 'Suppliers' : 'Customers');}, [requestedType]);
   const [q, setQ] = useState('');
   const [pay, setPay] = useState<Bill | Purchase | null>(null);
   const [due, setDue] = useState<Bill | Purchase | null>(null);

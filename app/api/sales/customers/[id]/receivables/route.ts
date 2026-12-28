@@ -30,6 +30,7 @@ export async function GET(request: Request, context: {params: Promise<{id: strin
           tenantId,
           customerId: id,
           status: 'Issued',
+          isCancelled: {$ne: true},
           duePaise: {$gt: 0},
         })
         .sort({invoiceDate: 1, createdAt: 1})
@@ -80,6 +81,8 @@ export async function GET(request: Request, context: {params: Promise<{id: strin
       receivables,
       advances: advances.map(a => ({
         id: a._id,
+        version: a.version,
+        sourceType: a.sourceType,
         advanceNumber: a.advanceNumber,
         date: a.date,
         originalAmountPaise: a.originalAmountPaise,

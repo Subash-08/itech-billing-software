@@ -159,6 +159,7 @@ export const ServiceCatalogInputSchema = z.object({
 export type ServiceCatalogInput = z.infer<typeof ServiceCatalogInputSchema>;
 
 export const TEMPLATE_FIELD_KEYS = [
+  'nonGstOnly',
   'invoiceDiscount', 'referenceLayout', 'referenceBoxes', 'taxWords', 'shopState', 'customerState',
   'logo', 'shopName', 'shopAddress', 'shopGst', 'shopPhone', 'shopEmail',
   'customerName', 'customerAddress', 'customerPhone', 'customerGst', 'shipping',
@@ -237,6 +238,7 @@ export const DraftStockLotSchema = z.preprocess((val: any) => {
   return val;
 }, z.object({
   productId: z.string().trim().min(1, 'Product is required'),
+  batchNumber: z.string().trim().max(100).optional(),
   qty: z.number().int().min(1, 'Quantity must be greater than zero'),
   costPaise: z.number().int().min(0, 'Cost must be non-negative'),
   receivedDate: CalendarDateSchema.optional(),
@@ -250,6 +252,9 @@ export const OpeningDraftSchema = z.object({
   draftReceivables: z.array(DraftReceivableSchema).default([]),
   draftPayables: z.array(DraftPayableSchema).default([]),
   draftStockLots: z.array(DraftStockLotSchema).default([]),
+  invoiceNumbering: z.object({year: z.string().regex(/^\d{4}-\d{4}$/),
+    next: z.object({Invoice: z.number().int().positive(), ServiceInvoice: z.number().int().positive(),
+      NonGstInvoice: z.number().int().positive()}).strict()}).strict().optional(),
 }).strict().superRefine((data, ctx) => {
   for (let i = 0; i < data.draftReceivables.length; i++) {
     if (data.draftReceivables[i].date > data.cutoffDate) {

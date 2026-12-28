@@ -1,7 +1,13 @@
 'use client';
-import AccountHistory from './account-history';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import dynamic from 'next/dynamic';
+const AccountHistory = dynamic(() => import('./account-history'), {loading: () => <LoadingSkeleton label="Loading account history…" variant="detail" />});
+import {PersonForm} from './person-form';
+const CustomerSettlement = dynamic(() => import('./customer-settlement'));
+const CustomerCreditAction = dynamic(() => import('./customer-credit-action'));
 import {useState, useEffect} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {Plus, ArrowUpRight, Pencil, Phone, Mail, FileText, ArrowLeft, Archive, IndianRupee, AlarmClock, CalendarClock, UsersRound} from 'lucide-react';
 import {useStore} from './store';
 import {Customer, Supplier, uid, money, roundedTotal, balance, dateLabel} from '@/lib/domain';
@@ -10,250 +16,7 @@ import {mapCustomerFromApi, mapSupplierFromApi} from '@/lib/mappers';
 import {whatsappUrl} from '@/lib/whatsapp';
 import {LoadingSkeleton} from './loading-skeleton';
 
-export function PersonForm({
-  supplier = false,
-  existing,
-  onClose,
-  onSuccess,
-}: {
-  supplier?: boolean;
-  existing?: Customer | Supplier;
-  onClose: () => void;
-  onSuccess?: (person?: Customer | Supplier) => void;
-}) {
-  const {
-    state,
-    isLive,
-    saveCustomerApi,
-    archiveCustomerApi,
-    restoreCustomerApi,
-    saveSupplierApi,
-    archiveSupplierApi,
-    restoreSupplierApi,
-  } = useStore();
-
-  const [form, setForm] = useState({
-    name: existing?.name || '',
-    phone: existing?.phone || '',
-    email: existing?.email || '',
-    address: existing?.address || '',
-    gst: existing?.gst || '',
-    type: (existing as Customer)?.type || 'Individual',
-    notes: (existing as Customer)?.notes || '',
-    terms: (existing as Supplier)?.terms || 30,
-  });
-
-  const [details, setDetails] = useState<Record<string, string>>(
-    (existing as Customer)?.details || {
-      state: 'Tamil Nadu',
-      city: 'Salem',
-      country: 'India',
-      paymentTerms: '0',
-      language: 'Tamil',
-    }
-  );
-
-  const [error, setError] = useState('');
-  const [warning, setWarning] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const set = (k: string, v: string | number) => {
-    setForm((f) => ({...f, [k]: v}));
-    if (k === 'phone') {
-      const raw = String(v).replace(/\D/g, '');
-      const last10 = raw.slice(-10);
-      const collection = supplier ? state.suppliers : state.customers;
-      if (last10 && collection.some((c) => (c.phone || '').replace(/\D/g, '').slice(-10) === last10 && c.id !== existing?.id)) {
-        setWarning('Notice: This phone number is already shared with another contact.');
-      } else {
-        setWarning('');
-      }
-    }
-  };
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!supplier && (!/^[+()0-9 .-]+$/.test(form.phone.trim()) ||
-        form.phone.replace(/\D/g, '').length < 10 || form.phone.replace(/\D/g, '').length > 15)) {
-      setError('Enter the customer phone number (10 to 15 digits).');
-      return;
-    }
-    setBusy(true);
-    setError('');
-
-    try {
-      if (supplier) {
-        const res = await saveSupplierApi({...form}, existing?.id);
-        if (res.warning) setWarning(res.warning);
-        if (res.success) {
-          onSuccess?.();
-          onClose();
-        }
-      } else {
-        const res = await saveCustomerApi({...form, details}, existing?.id);
-        if (res.warning) setWarning(res.warning);
-        if (res.success) {
-          onSuccess?.(res.customer);
-          onClose();
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleArchive() {
-    if (!existing?.id) return;
-    setBusy(true);
-    try {
-      const ok = supplier
-        ? await archiveSupplierApi(existing.id)
-        : await archiveCustomerApi(existing.id);
-      if (ok) {
-        onSuccess?.();
-        onClose();
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal title={`${existing ? 'Edit' : 'Add'} ${supplier ? 'supplier' : 'customer'}`} onClose={onClose}>
-      <form onSubmit={handleSubmit}>
-        <div className="form-body">
-          <div className="form-grid">
-            <Field label={supplier ? 'Supplier name' : 'Customer name'}>
-              <input required value={form.name} onChange={(e) => set('name', e.target.value)} />
-            </Field>
-            <Field label="Phone number">
-              <input
-                type="tel"
-                required={!supplier}
-                maxLength={30}
-                autoComplete="tel"
-                value={form.phone}
-                onChange={(e) => set('phone', e.target.value)}
-                placeholder={supplier ? 'Optional contact number' : 'Customer phone number (required)'}
-              />
-            </Field>
-            <Field label="Email (optional)">
-              <input type="email" value={form.email} onChange={(e) => set('email', e.target.value)} />
-            </Field>
-            {supplier ? (
-              <Field label="Credit period in days">
-                <input
-                  type="number"
-                  min="0"
-                  required
-                  value={form.terms}
-                  onChange={(e) => set('terms', +e.target.value)}
-                />
-              </Field>
-            ) : (
-              <Field label="Customer type">
-                <select value={form.type} onChange={(e) => set('type', e.target.value)}>
-                  <option>Individual</option>
-                  <option>Business</option>
-                </select>
-              </Field>
-            )}
-            <Field label="GSTIN (optional)">
-              <input
-                maxLength={15}
-                pattern="[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]"
-                value={form.gst}
-                onChange={(e) => set('gst', e.target.value.toUpperCase())}
-              />
-            </Field>
-            <Field label="Address">
-              <textarea value={form.address} onChange={(e) => set('address', e.target.value)} />
-            </Field>
-            {!supplier && (
-              <div className="full">
-                <Field label="Notes">
-                  <textarea value={form.notes} onChange={(e) => set('notes', e.target.value)} />
-                </Field>
-              </div>
-            )}
-          </div>
-
-          <details className="optional-fields spaced">
-            <summary>More contact, billing and delivery details</summary>
-            <div className="form-grid spaced">
-              {Object.entries({
-                contactPerson: 'Contact person',
-                alternatePhone: 'Alternate phone',
-                city: 'City',
-                state: 'State / territory',
-                postalCode: 'PIN code',
-                country: 'Country',
-                shippingAddress: 'Delivery address (blank = billing address)',
-                paymentTerms: 'Default payment period (days)',
-                creditLimit: 'Credit limit (₹, blank = no limit)',
-                language: 'Preferred language',
-                reference: 'Customer reference / referral',
-              }).map(([key, label]) => (
-                <Field key={key} label={label}>
-                  <input
-                    type={['paymentTerms', 'creditLimit'].includes(key) ? 'number' : 'text'}
-                    min="0"
-                    value={details[key] || ''}
-                    onChange={(e) => setDetails({...details, [key]: e.target.value})}
-                  />
-                </Field>
-              ))}
-            </div>
-          </details>
-
-          {warning && (
-            <p className="notice" style={{marginTop: 12, backgroundColor: '#fef3c7', color: '#92400e'}}>
-              {warning}
-            </p>
-          )}
-          {error && <p className="error">{error}</p>}
-        </div>
-
-        <div className="form-actions">
-          {existing && isLive && (existing as any).status === 'Archived' ? (
-            <Btn
-              secondary
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  const ok = supplier
-                    ? await restoreSupplierApi(existing.id)
-                    : await restoreCustomerApi(existing.id);
-                  if (ok) {
-                    onSuccess?.();
-                    onClose();
-                  }
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              disabled={busy}
-            >
-              Restore to active
-            </Btn>
-          ) : existing ? (
-            <Btn secondary danger onClick={handleArchive} disabled={busy}>
-              <Archive size={15} /> Archive
-            </Btn>
-          ) : null}
-          <Btn secondary onClick={onClose} disabled={busy}>
-            Cancel
-          </Btn>
-          <Btn type="submit" disabled={busy}>
-            {busy ? 'Saving…' : `Save ${supplier ? 'supplier' : 'customer'}`}
-          </Btn>
-        </div>
-      </form>
-    </Modal>
-  );
-}
+export {PersonForm} from './person-form';
 
 export default function People({supplier = false, id}: {supplier?: boolean; id?: string}) {
   const {state, isLive, companySession, fetchCustomersPage, fetchSuppliersPage, fetchCustomerProfileApi} = useStore();
@@ -261,6 +24,8 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
   const [loadedTenant, setLoadedTenant] = useState(tenantKey);
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState(false);
+  const [collect,setCollect]=useState(false);
+  const [creditAction,setCreditAction]=useState<'apply'|'refund'|null>(null);
   const [type, setType] = useState('All');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -358,7 +123,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
   }, [isLive, supplier, page, debouncedQuery, type, isDetailRoute, refreshIndex, fetchCustomersPage, fetchSuppliersPage, tenantKey]);
 
   useEffect(() => {
-    if (!isLive || !isDetailRoute || !id) return;
+    if (!isLive || !isDetailRoute || !id || !supplier) return;
     let active = true;
     setDetailLoading(true);
     fetch(`/api/master/${supplier ? 'suppliers' : 'customers'}/${encodeURIComponent(id)}`)
@@ -383,11 +148,12 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
   useEffect(() => {
     if (!isLive || !isDetailRoute || !id || supplier) return;
     let active = true;
+    setDetailLoading(true);
     setCustomerProfileLoading(true);
     setCustomerProfileError('');
     fetchCustomerProfileApi(id)
       .then((data) => {
-        if (active) setCustomerProfile(data);
+        if (active) {setCustomerProfile(data);setDetailRecord(mapCustomerFromApi(data.customer));}
       })
       .catch((error) => {
         if (active) {
@@ -395,7 +161,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
           setCustomerProfileError(error instanceof Error ? error.message : 'Failed to load customer activity.');
         }
       })
-      .finally(() => { if (active) setCustomerProfileLoading(false); });
+      .finally(() => { if (active) {setCustomerProfileLoading(false);setDetailLoading(false);} });
     return () => {
       active = false;
     };
@@ -409,6 +175,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
 
   if (loadedTenant !== tenantKey) return <LoadingSkeleton label="Loading company records…" />;
   if (isDetailRoute && isLive && detailLoading) return <LoadingSkeleton label="Loading record…" />;
+  if (isDetailRoute && isLive && !supplier && !person && customerProfileError) return <Empty title="Could not load customer" text={customerProfileError} action={<Btn secondary onClick={()=>setRefreshIndex(n=>n+1)}>Retry</Btn>}/>;
   if (isDetailRoute && !person) {
     return (
       <Empty
@@ -432,7 +199,12 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
     inclusive: true,
     notes: '',
     profit: null,
-    total: (invoice.totalPaise || 0) / 100,
+    total: (invoice.effectiveTotalPaise ?? invoice.totalPaise ?? 0) / 100,
+    originalTotal: (invoice.originalTotalPaise ?? invoice.totalPaise ?? 0)/100,
+    adjustmentTotalPaise: invoice.adjustmentTotalPaise || 0,
+    netInvoice: (invoice.netInvoicePaise || 0)/100,
+    settlementLabel: invoice.settlementLabel,
+    returnStatus: invoice.returnStatus,
     dueAmount: (invoice.duePaise || 0) / 100,
     returnCredit: (invoice.returnCreditPaise || 0) / 100,
   }));
@@ -446,6 +218,8 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
 
   return (
     <>
+      {collect&&id&&<CustomerSettlement customerId={id} onClose={()=>setCollect(false)} onSuccess={()=>setRefreshIndex(n=>n+1)}/>}
+      {creditAction&&id&&<CustomerCreditAction customerId={id} mode={creditAction} onClose={()=>setCreditAction(null)} onSaved={()=>setRefreshIndex(n=>n+1)}/>}
       {id && (
         <Link className="back-link" href={path}>
           <ArrowLeft size={14} />
@@ -497,21 +271,26 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
                         <tr>
                           <th>Document</th>
                           <th>Date</th>
-                          <th>Total</th>
+                          <th>Current invoice value</th>
                           <th>Due</th>
                           <th />
                         </tr>
                       </thead>
                       <tbody>
                         {bills.map((b) => (
-                          <tr key={b.id}>
+                          <tr key={b.id} data-record-href={'/sales/' + b.id}>
                             <td>
                               <Link className="record-link" href={`${supplier ? '/purchases' : '/sales'}/${b.id}`}>
                                 {(b as any).invoiceNumber || b.id}
                               </Link>
                             </td>
                             <td>{dateLabel(b.date)}</td>
-                            <td>{money(roundedTotal(b))}</td>
+                            <td>{!supplier && isLive ? <>
+                              {(b.adjustmentTotalPaise || b.status==='Cancelled') ? <small>Original {money(b.originalTotal)}</small>:null}
+                              <strong>{money(b.total)}</strong>
+                              {b.returnCredit>0&&<small>Returned {money(b.returnCredit)} · Net {money(b.netInvoice)}</small>}
+                              <small><Badge>{b.status === 'Cancelled' ? b.status : b.returnStatus || b.settlementLabel || b.status}</Badge></small>
+                            </>:money(roundedTotal(b))}</td>
                             <td>{money(balance(state, b))}</td>
                             <td>
                               <Link href={`${supplier ? '/purchases' : '/sales'}/${b.id}`}>
@@ -546,17 +325,19 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
                           <strong>{money((customerProfile.contributions?.serviceTotalPaise || 0) / 100)}</strong>
                         </div>
                         <div style={{display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderTop: '1px solid var(--border)', marginTop: 4}}>
-                          <span>Total Invoiced</span>
+                          <span>Invoices after corrections</span>
                           <strong>{money((customerProfile.summary?.totalSalesPaise || 0) / 100)}</strong>
                         </div>
                         {(customerProfile.summary?.totalReturnsPaise || 0) > 0 && (
                           <div style={{display: 'flex', justifyContent: 'space-between', padding: '6px 0'}}>
-                            <span>Returns / Adjustments</span>
+                            <span>Return credits</span>
                             <strong className="negative">−{money((customerProfile.summary.totalReturnsPaise || 0) / 100)}</strong>
                           </div>
                         )}
+                        <div style={{display:'flex',justifyContent:'space-between',padding:'6px 0'}}><span>Net purchases after returns</span><strong>{money((customerProfile.summary?.netSalesPaise||0)/100)}</strong></div>
+                        {(customerProfile.summary?.totalRefundsPaise||0)>0&&<div><span>Money refunded </span><strong>{money(customerProfile.summary.totalRefundsPaise/100)}</strong></div>}
                         <div style={{display: 'flex', justifyContent: 'space-between', padding: '6px 0'}}>
-                          <span>Total Collections</span>
+                          <span>Money received</span>
                           <strong className="positive">{money((customerProfile.summary?.totalCollectionsPaise || 0) / 100)}</strong>
                         </div>
                       </div>
@@ -584,7 +365,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
                                 item.reference
                               )}
                             </strong>
-                            <p>{item.title}</p>
+                            <p>{item.title}</p>{item.originalAmountPaise != null && item.originalAmountPaise !== item.amountPaise && <small>Original {money(item.originalAmountPaise/100)}</small>}{item.returnStatus&&<small><Badge>{item.returnStatus}</Badge></small>}
                             {typeof item.amountPaise === 'number' && (
                               <p>
                                 <strong>{money(item.amountPaise / 100)}</strong>
@@ -697,15 +478,21 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
               <Card title={supplier ? 'Amount payable' : 'Amount to collect'}>
                 <div className="body-pad">
                   <h1>
-                    {isLive && !supplier && customerProfile
-                      ? money((customerProfile.summary?.outstandingDuePaise || 0) / 100)
+                    {isLive && !supplier
+                      ? customerProfile ? money((customerProfile.summary?.outstandingDuePaise || 0) / 100) : '—'
                       : money(bills.reduce((a, b) => a + balance(state, b), 0))}
                   </h1>
-                  {isLive && !supplier && customerProfile && (customerProfile.summary?.availableAdvancesPaise || 0) > 0 && (
-                    <p style={{color: 'var(--accent)', marginTop: 4}}>
-                      Available advance: {money(customerProfile.summary.availableAdvancesPaise / 100)}
-                    </p>
-                  )}
+                  {isLive && !supplier && customerProfile && <>
+                    <div className="notice spaced">
+                      <strong>Customer balance available</strong>
+                      <h2>{money((customerProfile.summary?.availableAdvancesPaise || 0) / 100)}</h2>
+                      <small>Money available to refund or use on another bill.</small>
+                    </div>
+                    <div className="actions spaced">
+                      {(customerProfile.summary?.outstandingDuePaise||0)>0&&<Btn onClick={()=>setCollect(true)}>Receive payment</Btn>}
+                      {(customerProfile.summary?.availableAdvancesPaise||0)>0&&<>{(customerProfile.summary?.outstandingDuePaise||0)>0&&<Btn secondary onClick={()=>setCreditAction('apply')}>Use on a bill</Btn>}<Btn secondary onClick={()=>setCreditAction('refund')}>Refund customer</Btn></>}
+                    </div>
+                  </>}
                   <p className="spaced">Linked bills and opening balances determine this balance.</p>
                   <Link className="text-link spaced" href="/dues">
                     View outstanding bills <ArrowUpRight size={14} />
@@ -794,7 +581,7 @@ export default function People({supplier = false, id}: {supplier?: boolean; id?:
                       ? state.purchases.filter((b) => b.supplierId === p.id)
                       : state.bills.filter((b) => b.customerId === p.id && b.kind !== 'Quotation');
                     return (
-                      <tr key={p.id}>
+                      <tr key={p.id} data-record-href={path + '/' + p.id}>
                         <td>
                           <Link className="customer-cell" href={path + '/' + p.id}>
                             <div className="avatar">

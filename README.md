@@ -1,8 +1,16 @@
-# iTech Computers UI prototype
+# iTech Computers Store Manager
 
-A complete, local frontend workflow prototype for one computer shop in Salem. Built with Next.js App Router, React and TypeScript. Supports dual-mode operation: a standalone in-memory Demo Workspace when unauthenticated, and an approved multi-tenant Live Mode connecting to MongoDB Atlas. Phase 2 (Company setup, master data, serial units, stock lots, invoice templates, and Draft → Finalized opening setup) is fully implemented and tenant-isolated. Payment processing and WhatsApp integration are not implemented. See [development phases](DEVELOPMENT-PHASES.md).
+A computer-store billing and CRM application built with Next.js App Router, React, TypeScript and the native MongoDB driver. It includes sales, purchases, customer and supplier settlements, inventory and serial tracking, services, warranty, reports, opening balances and Daily Closing. An unauthenticated demo workspace is available alongside approved company accounts.
 
-## Development handoff
+## Current verification
+
+The December remediation passed 68 calculation and isolated handler tests, TypeScript checking and a production build. Basic demo page loading and document-width checks covered mobile, tablet and desktop. Authenticated database workflows, deployed performance and backup restoration still require acceptance. Historical verification claims below should be checked against the current release evidence.
+
+Run mutation tests only with credentials restricted to a dedicated test database. Existing integration scripts load `.env.local`; inspect their setup before execution. The normal `npm test` command uses pure and mocked tests.
+
+Reports support up to 10,000 matching rows and reject larger results with filter guidance. Tax summary shows original invoice tax, with returned credits reviewed separately.
+
+## Historical development references
 
 - `ANTIGRAVITY-DEVELOPMENT-PROMPT.md`: master prompt and the exact Phase 2 starting task.
 - `CODEX-PHASE-REVIEW-PROMPT.md`: independent review-and-fix prompt to paste into the existing Codex chat after each Antigravity phase.

@@ -397,3 +397,171 @@ body{background:linear-gradient(135deg,#f8f9fc 0%,#f5f6fb 55%,#f8f8fd 100%);colo
   .main-shell .field > span { font-weight: 650; }
   .main-shell :is(input, textarea)::placeholder { color: #59667a; opacity: 1; }
 }
+
+/* Application readability. Screen-only, with document canvases excluded. */
+@media screen {
+  .app .sidebar { background: #152033; color: #dce4f1; }
+  .app .sidebar :is(.brand, .sidebar-bottom) { background: #101a2b; }
+  .app .sidebar .nav-link { color: #c7d2e2; font-weight: 650; }
+  .app .sidebar .nav-link:hover { background: #22314a; color: #fff; }
+  .app .sidebar .nav-link.active { background: #303768; color: #fff; border-color: #535b9c; }
+  .app .sidebar .nav-link.active::before { background: #a7a5ff; }
+  .app .sidebar .nav-link.active svg { color: #d2d0ff; }
+  .app .sidebar :is(.nav-label, .nav-group-toggle) { color: #b2bfd2; font-weight: 700; }
+  .app .sidebar :is(.brand small, .sidebar-bottom small) { color: #acbad0 !important; }
+  .app .sidebar .brand strong span { color: #d3dbea; }
+  .app .main-shell { --ink: #202d42; --muted: #4a5a70; }
+  .app .main-shell :is(.muted, .stat-top, .stat-bottom, .table-footer, .card-head p, .page-head p, .detail-list dt, .empty p, .module-metric > small, .notification-meta > time, .dashboard-summary-period, .dashboard-summary-flow small, .dashboard-summary-position small, .cashbook-flow-grid small):not(.invoice-paper *, .template-paper *) { color: #4a5a70; }
+  .app .main-shell :is(.field > span, .module-metric > span, .cashbook-card-label, .dashboard-summary-flow span, .dashboard-summary-position span):not(.invoice-paper *, .template-paper *) { color: #35465e; font-weight: 650; }
+  .app .main-shell :is(th, .customer-cell strong):not(.invoice-paper *, .template-paper *) { color: #35465e; font-weight: 700; }
+  .app .main-shell :is(.card small, .body-pad > p, .body-pad > small):not(.invoice-paper *, .template-paper *, .dashboard-finance-grid *, .cashbook-summary-card *) { color: #4a5a70; }
+  .app .main-shell :is(input, select, textarea):not(.invoice-paper *, .template-paper *) { color: #202d42; }
+  .app .main-shell :is(input, textarea)::placeholder { color: #637188; opacity: 1; }
+  .app .main-shell .notice:not([style]) { background: #f0f3ff; border-color: #c8d1f2; color: #354880; }
+  .app .main-shell .notice p { color: inherit; }
+  .app .main-shell .badge.amber { background: #fff3d6; color: #805012; }
+  .app .main-shell .badge.red { background: #fde9ec; color: #a3243e; }
+  .app .main-shell .badge.green { background: #def5e9; color: #116348; }
+  .app :is(.btn, .tabs button) { font-weight: 650; }
+  .app :is(button, a, input, select, textarea):focus-visible { outline-color: #6554d9; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app :is(button, a, .sidebar, .modal, .mobile-more, .stat, .card) { animation: none !important; transition: none !important; }
+}
+
+/* Focused stock/supplier/purchase readability; printed documents are excluded. */
+@media screen {
+  .app:is([data-section="suppliers"],[data-section="inventory"],[data-section="purchases"]) .main-shell {--ink:#182235;--muted:#445066;}
+  .app:is([data-section="suppliers"],[data-section="inventory"],[data-section="purchases"]) .main-shell :is(td,.field > span,.module-metric > span,.card-head h2):not(.invoice-paper *, .template-paper *) {color:#202b3d;font-weight:550;}
+  .app:is([data-section="suppliers"],[data-section="inventory"],[data-section="purchases"]) .main-shell :is(th,.record-link,.module-metric > strong):not(.invoice-paper *, .template-paper *) {color:#172235;font-weight:700;}
+  .app:is([data-section="suppliers"],[data-section="inventory"],[data-section="purchases"]) .main-shell :is(td small,.module-metric small,.field small):not(.invoice-paper *, .template-paper *) {color:#445066;font-weight:500;}
+}
+
+.sales-invoice-detail > .page-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.sales-invoice-detail > .page-head h1 { overflow-wrap: anywhere; }
+.sales-invoice-detail > .page-head > .actions { justify-content: flex-start; gap: 8px; min-width: 0; }
+.sales-invoice-detail > .page-head > .actions .btn {
+  min-height: 42px;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+.sales-invoice-detail .sales-invoice-download { background: #4338b5; border-color: #4338b5; color: #fff; }
+.sales-invoice-detail .sales-invoice-download:hover { background: #37308e; }
+.sales-invoice-detail .invoice-cancel-action { color: #9f2638; border-color: #e9c3ca; }
+.sales-invoice-detail .invoice-cancel-action:hover { background: #fff2f4; }
+.sales-invoice-detail .invoice-action-hint { flex-basis: 100%; order: 1; color: #52617a; }
+.sales-invoice-detail .invoice-status-panel {
+  flex: 1 0 100%;
+  order: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid #cfd9e8;
+  border-radius: 10px;
+  background: #f4f7fc;
+  color: #213952;
+}
+.sales-invoice-detail .invoice-status-complete { color: #215446; border-color: #bdded2; background: #f0f8f4; }
+.sales-invoice-detail .invoice-status-warning { color: #754512; border-color: #e4cba1; background: #fff8eb; }
+.sales-invoice-detail .invoice-status-error { color: #8f2637; border-color: #e9c3ca; background: #fff2f4; }
+.sales-invoice-detail .invoice-status-panel > svg { flex: none; }
+.sales-invoice-detail .invoice-status-copy { flex: 1 1 230px; min-width: 0; overflow-wrap: anywhere; }
+.sales-invoice-detail .invoice-status-copy p,
+.sales-invoice-detail .invoice-status-panel > p { margin: 2px 0 0; color: inherit; }
+.sales-invoice-detail .invoice-status-link {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  min-height: 40px;
+  max-width: 100%;
+  padding: 6px 10px;
+  color: inherit;
+  background: #fff;
+  border: 1px solid currentColor;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.sales-invoice-detail .invoice-status-link:hover { text-decoration: underline; }
+@media (max-width: 600px) {
+  .sales-invoice-detail > .page-head > .actions { width: 100%; }
+  .sales-invoice-detail > .page-head > .actions > .btn { flex: 1 1 auto; min-height: 44px; }
+  .sales-invoice-detail .invoice-status-panel { align-items: flex-start; padding: 12px; }
+  .sales-invoice-detail .invoice-status-copy { flex: 1 1 0; }
+  .sales-invoice-detail .invoice-status-link { flex: 1 0 100%; min-height: 44px; }
+}
+
+.invoice-paper.cancelled-invoice-paper { position: relative; }
+.invoice-paper.cancelled-invoice-paper::after {
+  content: 'CANCELLED';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  transform: translate(-50%, -50%) rotate(-24deg);
+  color: #ac3343;
+  opacity: .22;
+  font: 800 clamp(28px, 8vw, 82px)/1 Arial, sans-serif;
+  letter-spacing: .04em;
+  pointer-events: none;
+}
+
+main tbody tr[data-record-href] { cursor: pointer; }
+main tbody tr[data-record-href]:hover > td,
+main tbody tr[data-record-href]:focus-within > td { background-color: #f0f3ff; }
+
+/* Searchable linked-record fields and operational table readability. */
+.compact-search-picker { gap: 6px; flex: 1; min-width: 0; width: 100%; }
+.compact-search-picker input, .compact-search-picker select { width: 100%; }
+main .table-wrap tbody td { color: #26384e; font-weight: 500; }
+main .table-wrap tbody td small { color: #46586e; font-weight: 500; }
+main .table-wrap th { color: #33465e; font-weight: 700; }
+main .table-wrap .record-link { font-weight: 650; }
+main .field > span { color: #33465e; font-weight: 600; }
+
+.unsaved-changes-backdrop { z-index: 20000; }
+.unsaved-changes-dialog { max-width: 440px; width: calc(100% - 32px); }
+
+/* Setup messages share one compact hierarchy across Settings and blocked pages. */
+.setup-notice {
+  display: flex; align-items: flex-start; gap: 14px; padding: 18px 20px;
+  margin: 0 0 20px; border: 1px solid #cbd5e1; border-radius: 12px;
+  background: #f8fafc; color: #263449; text-align: left;
+}
+.setup-notice-icon {
+  display: grid; place-items: center; flex: 0 0 36px; width: 36px; height: 36px;
+  border-radius: 9px; background: #e9eef8; color: #3e5685;
+}
+.setup-notice-content { flex: 1; min-width: 0; }
+.setup-notice-content > strong { display: block; font-size: 15px; font-weight: 700; line-height: 1.5; color: #172234; }
+.setup-notice-content p { margin: 4px 0 0; font-size: 13px; line-height: 1.7; color: #42526a; max-width: 80ch; }
+.setup-notice-content .setup-notice-detail { color: #53627a; font-size: 12px; }
+.setup-notice-action { align-self: center; flex-shrink: 0; }
+.setup-notice-warning { border-color: #ead4a6; background: #fffbf2; }
+.setup-notice-warning .setup-notice-icon { background: #fff0cf; color: #8a520b; }
+.setup-notice-success { border-color: #c9ddd5; background: #f6fbf8; }
+.setup-notice-success .setup-notice-icon { background: #e3f2e9; color: #236548; }
+.setup-missing-fields { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; padding: 0; margin: 9px 0 0; }
+.setup-missing-fields li { font-size: 12px; font-weight: 650; color: #79511c; }
+.opening-stock-empty { display: flex; gap: 14px; padding: 20px; border: 1px dashed #c9d2e1; border-radius: 10px; background: #f8fafc; color: #455a7e; }
+.opening-stock-empty svg { flex-shrink: 0; margin-top: 2px; }
+.opening-stock-empty strong { color: #243349; font-size: 14px; }
+.opening-stock-empty p { margin: 5px 0 8px; color: #4c5d73; font-size: 13px; line-height: 1.65; max-width: 75ch; }
+@media (max-width: 600px) {
+  .setup-notice { flex-wrap: wrap; padding: 15px; gap: 11px; }
+  .setup-notice-content { flex-basis: calc(100% - 48px); }
+  .setup-notice-action { width: 100%; padding-left: 47px; }
+  .setup-notice-action .btn { width: 100%; white-space: normal; }
+  .opening-stock-empty { padding: 16px; gap: 11px; }
+}

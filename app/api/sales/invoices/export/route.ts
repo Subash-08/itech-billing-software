@@ -6,6 +6,8 @@ import ExcelJS from 'exceljs';
 import {jsPDF} from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {buildSalesFilter} from '@/server/sales-service';
+import {effectiveInvoiceTotalPaise} from '@/lib/invoice-liability';
+import {invoiceSettlementPresentation} from '@/lib/invoice-settlement';
 
 export const runtime = 'nodejs';
 
@@ -56,25 +58,37 @@ export async function GET(request: Request) {
       'Due Date',
       'Status',
       'Payment Status',
-      'Total (INR)',
-      'Paid (INR)',
+      'Original total (INR)',
+      'Adjustments (INR)',
+      'Current invoice value before returns (INR)',
+      'Returned value (INR)',
+      'Receipts applied (INR)',
+      'Advance applied (INR)',
+      'Return credit applied (INR)',
       'Due (INR)',
     ];
 
-    const dataRows = records.map(inv => [
-      sanitizeCell(inv.invoiceNumber || inv._id),
-      sanitizeCell(inv.customerSnapshot?.name || ''),
-      sanitizeCell(inv.invoiceDate),
-      sanitizeCell(inv.dueDate || ''),
-      sanitizeCell(inv.status),
-      sanitizeCell(inv.paymentStatus),
-      ((inv.totalPaise || 0) / 100).toFixed(2),
-      ((inv.allocatedPaidPaise || 0) / 100).toFixed(2),
-      ((inv.duePaise || 0) / 100).toFixed(2),
-    ]);
-
-    const totalValuePaise = records.reduce((sum, p) => sum + (p.totalPaise || 0), 0);
-    const totalDuePaise = records.reduce((sum, p) => sum + (p.duePaise || 0), 0);
+    const dataRows = records.map(inv => {
+      const settlement = invoiceSettlementPresentation(inv);
+      return [
+        sanitizeCell(inv.invoiceNumber || inv.archivedInvoiceNumber || inv._id),
+        sanitizeCell(inv.customerSnapshot?.name || ''),
+        sanitizeCell(inv.invoiceDate),
+        sanitizeCell(inv.dueDate || ''),
+        sanitizeCell(settlement.isCancelled ? 'Cancelled' : settlement.returnStatus || inv.status),
+        sanitizeCell(inv.status === 'Draft' ? '—' : settlement.settlementLabel),
+        ((inv.totalPaise || 0) / 100).toFixed(2),
+        ((inv.adjustmentTotalPaise || 0) / 100).toFixed(2),
+        (effectiveInvoiceTotalPaise(inv) / 100).toFixed(2),
+        ((inv.creditedReturnPaise || 0) / 100).toFixed(2),
+        ((inv.allocatedReceiptPaise ?? Math.max(0, (inv.allocatedPaidPaise || 0) - (inv.allocatedAdvancePaise || 0))) / 100).toFixed(2),
+        ((inv.allocatedAdvancePaise || 0) / 100).toFixed(2),
+        ((inv.allocatedCreditPaise || 0) / 100).toFixed(2),
+        ((inv.duePaise || 0) / 100).toFixed(2),
+      ];
+    });
+    const totalsRow = headers.map((_, index) => index === 0 ? 'Total' : index >= 6
+      ? (dataRows.reduce((sum, row) => sum + Number(row[index]), 0)).toFixed(2) : '');
 
     if (format === 'xlsx') {
       const workbook = new ExcelJS.Workbook();
@@ -88,17 +102,7 @@ export async function GET(request: Request) {
       dataRows.forEach(r => sheet.addRow(r));
 
       sheet.addRow([]);
-      sheet.addRow([
-        'Total',
-        '',
-        '',
-        '',
-        '',
-        '',
-        (totalValuePaise / 100).toFixed(2),
-        '',
-        (totalDuePaise / 100).toFixed(2),
-      ]);
+      sheet.addRow(totalsRow);
 
       const buffer = await workbook.xlsx.writeBuffer();
       return new Response(buffer, {
@@ -120,18 +124,8 @@ export async function GET(request: Request) {
         startY: 28,
         head: [headers],
         body: dataRows,
-        foot: [[
-          'Total',
-          '',
-          '',
-          '',
-          '',
-          '',
-          (totalValuePaise / 100).toFixed(2),
-          '',
-          (totalDuePaise / 100).toFixed(2),
-        ]],
-        styles: {fontSize: 8},
+        foot: [totalsRow],
+        styles: {fontSize: 6, cellPadding: 1.5},
         headStyles: {fillColor: [30, 41, 59]},
         footStyles: {fillColor: [241, 245, 249], textColor: [0, 0, 0], fontStyle: 'bold'},
       });
@@ -148,7 +142,7 @@ export async function GET(request: Request) {
     // Default: CSV
     const csvContent = [
       headers.map(h => `"${h}"`).join(','),
-      ...dataRows.map(row => row.map(c => `"${c}"`).join(',')),
+      ...dataRows.map(row => row.map(c => `"${String(c).replaceAll('"', '""')}"`).join(',')),
     ].join('\n');
 
     return new Response(csvContent, {

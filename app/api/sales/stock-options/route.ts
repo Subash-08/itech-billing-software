@@ -8,6 +8,7 @@ export const runtime = 'nodejs';
 const Query = z.object({
   productId: z.string().trim().min(1).max(128),
   customerId: z.string().trim().min(1).max(128).optional(),
+  view: z.enum(['lots']).optional(),
 });
 
 /**
@@ -39,7 +40,7 @@ export async function GET(request: Request) {
         .toArray();
 
     const lotIds = lots.map((lot: any) => lot._id);
-    const serials = product.isSerialTracked && lotIds.length
+    const serials = params.view !== 'lots' && product.isSerialTracked && lotIds.length
       ? await col(db, 'serialUnits')
           .find(
             {tenantId, productId: params.productId, lotId: {$in: lotIds}, status: 'InStock'},

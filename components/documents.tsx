@@ -1,11 +1,20 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {isNonGstInvoice} from '@/lib/invoice-numbering';
+import {isNonGstTemplate} from '@/lib/extensions';
+import {markChangesSaved} from './unsaved-changes';
+import {customerMatchesSearch, customerSearchQuery} from '@/lib/customer-search';
+import {effectiveInvoiceTotalPaise} from '@/lib/invoice-liability';
 import {businessDate} from '@/lib/business-date';
+import {documentRoundOffPaise, type DocumentRoundingPolicy} from '@/lib/document-rounding';
 import {LoadingSkeleton} from './loading-skeleton';
 
 import { useState, useEffect, useRef } from 'react';
-import Link from 'next/link';
+import dynamic from 'next/dynamic';
+import Link from '@/components/workspace-navigation';
 import {allocateDiscountPaise} from '@/lib/gst';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from '@/components/workspace-navigation';
 import {
   Plus,
   Trash2,
@@ -38,19 +47,21 @@ import {
   State,
 } from '@/lib/domain';
 import SupplyReference from './supply-reference';
-import { ProductForm } from './inventory';
-import SupplierSettlement from './supplier-settlement';
-import SupplierDeadline from './supplier-deadline';
+const ProductForm = dynamic(() => import('./inventory').then(m => m.ProductForm), {loading: () => <LoadingSkeleton compact label="Opening product form…" />});
+const SupplierSettlement = dynamic(() => import('./supplier-settlement'));
+const SupplierDeadline = dynamic(() => import('./supplier-deadline'));
+const InvoiceCorrections = dynamic(() => import('./invoice-corrections'));
 import { assertOpen, nextDate } from '@/lib/closing';
 import { issueBill, receivePurchase, addPayment } from '@/lib/operations';
 import { useStore } from './store';
 import { PageHead, Card, Btn, Field, Modal, SearchBox, Empty, Badge, csvDownload } from './ui';
-import { PaymentDialog } from './payments';
+const PaymentDialog = dynamic(() => import('./payments').then(module => module.PaymentDialog));
 import { invoiceWhatsAppMessage, whatsappUrl } from '@/lib/whatsapp';
-import { PersonForm } from './people';
+import { PersonForm } from './person-form';
 import { InvoiceTemplate } from '@/lib/extensions';
-import { TemplateInvoice as InvoicePaper, PrintDialog } from './templates';
-import { mapPurchaseFromApi, mapInvoiceFromApi, mapQuotationFromApi, mapTemplateFromApi } from '@/lib/mappers';
+const InvoicePaper = dynamic(() => import('./templates').then(m => m.TemplateInvoice), {loading: () => <LoadingSkeleton label="Loading invoice layout…" />});
+const PrintDialog = dynamic(() => import('./templates').then(m => m.PrintDialog), {loading: () => <LoadingSkeleton compact label="Opening print options…" />});
+import { mapPurchaseFromApi, mapInvoiceFromApi, mapQuotationFromApi, mapTemplateFromApi, mapCustomerFromApi, mapSupplierFromApi } from '@/lib/mappers';
 import {sameGstState} from '@/lib/indian-states';
 import PricingHelper from './pricing-helper';
 import {
@@ -142,6 +153,7 @@ export function DocumentComposer({
 
   const [loadedVersion, setLoadedVersion] = useState<number | undefined>((existing as any)?.version);
   const [loadedBillStatus, setLoadedBillStatus] = useState<string | undefined>((existing as any)?.billStatus);
+  const [replacementNumber, setReplacementNumber] = useState('');
   const isPosted = purchase && (existing?.billStatus === 'Posted' || loadedBillStatus === 'Posted');
 
   const [customerId, setCustomerId] = useState(
@@ -150,7 +162,10 @@ export function DocumentComposer({
   const [invoiceDiscountMode, setInvoiceDiscountMode] = useState<'Percentage' | 'Amount'>('Percentage');
   const [invoiceDiscount, setInvoiceDiscount] = useState(0);
   const [discountLabel, setDiscountLabel] = useState('');
-  const [roundOff, setRoundOff] = useState(0);
+  const [roundOff, setRoundOff] = useState((isEditMode ? (purchase ? existing?.roundOff : source?.roundOff) : 0) || 0);
+  const [roundingPolicy, setRoundingPolicy] = useState<DocumentRoundingPolicy | undefined>(
+    isEditMode || isReceiptMode ? (purchase ? (existing as any)?.roundingPolicy : (source as any)?.roundingPolicy) : 'NearestRupee'
+  );
   const [originalLines, setLines] = useState<Line[]>(() => {
     if (existing) {
       return existing.lines.map((line: any) => ({
@@ -221,6 +236,8 @@ export function DocumentComposer({
   const [supplierSearch, setSupplierSearch] = useState('');
   const [supplierChoices, setSupplierChoices] = useState(state.suppliers);
   const [customerSearch, setCustomerSearch] = useState('');
+  const [customerSearchError, setCustomerSearchError] = useState('');
+  const [customerSearchLoading, setCustomerSearchLoading] = useState(false);
   const [customerChoices, setCustomerChoices] = useState(state.customers);
   const [productChoices, setProductChoices] = useState(state.products);
   const supplierSearchRequestRef = useRef(0);
@@ -309,9 +326,12 @@ export function DocumentComposer({
     // Initial demo state may render before live bootstrap completes. Only an
     // implicit selection follows the live default; explicit choices never switch.
     if (!templateChosenByUser.current && !source?.templateId && !params.get('edit') && !params.get('from')) {
-      setTemplateId(state.defaultTemplateId || '');
+      const nonGstTemplate = state.templates.find(t => isNonGstTemplate(t) && t.status !== 'Archived');
+      const defaultTemplate = state.templates.find(t => t.id === state.defaultTemplateId && !isNonGstTemplate(t) && t.status !== 'Archived') ||
+        state.templates.find(t => !isNonGstTemplate(t) && t.status !== 'Archived');
+      setTemplateId(!purchase && isNonGstInvoice(lines) && nonGstTemplate ? nonGstTemplate.id : defaultTemplate?.id || '');
     }
-  }, [isLive, state.defaultTemplateId, source?.templateId, params]);
+  }, [isLive, state.defaultTemplateId, state.templates, source?.templateId, params, purchase, isNonGstInvoice(lines)]);
   const [shipSeparate, setShipSeparate] = useState(!!source?.shipTo);
   const [shipTo, setShipTo] = useState(
     source?.shipTo || { name: '', address: '', phone: '', state: 'Tamil Nadu', postalCode: '' }
@@ -383,8 +403,10 @@ export function DocumentComposer({
     }
   }, [purchase, placeOfSupply, state.settings.state, state.settings.stateCode]);
 
+  const lineSubtotalPaise = Math.round(totals({lines, inclusive, taxMode}).total * 100);
+  const effectiveRoundOff = documentRoundOffPaise(lineSubtotalPaise, Math.round(roundOff * 100), roundingPolicy) / 100;
   const bill: Bill = {
-    invoiceDiscountBps, invoiceDiscountPaise, discountLabel, roundOff,
+    invoiceDiscountBps, invoiceDiscountPaise, discountLabel, roundOff: effectiveRoundOff, roundingPolicy,
     id,
     customerId,
     date,
@@ -410,6 +432,7 @@ export function DocumentComposer({
   };
 
   const doc: Purchase = {
+    roundOff: effectiveRoundOff, roundingPolicy,
     id,
     supplierId: customerId,
     date,
@@ -433,29 +456,53 @@ export function DocumentComposer({
     if (!purchase || !isLive) return;
     const requestId = ++supplierSearchRequestRef.current;
     const timer = window.setTimeout(() => {
-      fetchSuppliersPage({ limit: 50, q: supplierSearch.trim() || undefined }).then(result => {
-        if (requestId === supplierSearchRequestRef.current) setSupplierChoices(result.records);
+      fetchSuppliersPage({ limit: 15, q: supplierSearch.trim() || undefined }).then(result => {
+        if (requestId === supplierSearchRequestRef.current) setSupplierChoices(previous => [...result.records, ...previous.filter(s => s.id === customerId && !result.records.some(item => item.id === s.id))]);
       }).catch(() => { });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [purchase, isLive, supplierSearch, fetchSuppliersPage]);
+  }, [purchase, isLive, supplierSearch, customerId, fetchSuppliersPage]);
 
   useEffect(() => {
     if (purchase || !isLive) return;
     const requestId = ++customerSearchRequestRef.current;
+    setCustomerSearchLoading(true);
+    setCustomerSearchError('');
     const timer = window.setTimeout(() => {
-      fetchCustomersPage({ limit: 50, q: customerSearch.trim() || undefined, status: 'Active' }).then(result => {
-        if (requestId === customerSearchRequestRef.current) setCustomerChoices(result.records);
-      }).catch(() => { });
+      fetchCustomersPage({ limit: 15, q: customerSearchQuery(customerSearch) || undefined, status: 'Active' }).then(result => {
+        if (requestId === customerSearchRequestRef.current) setCustomerChoices(previous => [...result.records, ...previous.filter(customer => customer.id === customerId && !result.records.some(item => item.id === customer.id))]);
+      }).catch(() => {if (requestId === customerSearchRequestRef.current) setCustomerSearchError('Could not search customers. Please try again.');}).finally(() => {if (requestId === customerSearchRequestRef.current) setCustomerSearchLoading(false);});
     }, 250);
-    return () => window.clearTimeout(timer);
-  }, [purchase, isLive, customerSearch, fetchCustomersPage]);
+    return () => {window.clearTimeout(timer); customerSearchRequestRef.current += 1;};
+  }, [purchase, isLive, customerSearch, customerId, fetchCustomersPage]);
+
+  useEffect(() => {
+    if (!isLive || !customerId) return;
+    const choices = purchase ? supplierChoices : customerChoices;
+    if (choices.some(person => person.id === customerId)) return;
+    let active = true;
+    const url = '/api/master/' + (purchase ? 'suppliers/' : 'customers/') + encodeURIComponent(customerId);
+    fetch(url, {cache: 'no-store'}).then(async response => {
+      if (!response.ok) throw Error('Could not load selected party.');
+      return response.json();
+    }).then(raw => {
+      if (!active) return;
+      if (purchase) {
+        const supplier = mapSupplierFromApi(raw.supplier || raw);
+        setSupplierChoices(previous => previous.some(item => item.id === supplier.id) ? previous : [...previous, supplier]);
+      } else {
+        const customer = mapCustomerFromApi(raw.customer || raw);
+        setCustomerChoices(previous => previous.some(item => item.id === customer.id) ? previous : [...previous, customer]);
+      }
+    }).catch(() => {if (active) setCustomerSearchError('Could not load the selected customer or supplier.');});
+    return () => {active = false;};
+  }, [isLive, purchase, customerId, supplierChoices, customerChoices]);
 
   useEffect(() => {
     if (!isLive) return;
     const requestId = ++productSearchRequestRef.current;
     const timer = window.setTimeout(() => {
-      fetchProductsPage({ limit: 50, q: search.trim() || undefined, status: 'Active' }).then(result => {
+      fetchProductsPage({ limit: 15, q: search.trim() || undefined, status: 'Active' }).then(result => {
         if (requestId === productSearchRequestRef.current) setProductChoices(result.records);
       }).catch(() => { });
     }, 250);
@@ -474,6 +521,8 @@ export function DocumentComposer({
         if (!res.ok) throw new Error('Failed to load purchase draft.');
         const data = await res.json();
         const p = data.purchase || data;
+        setRoundingPolicy(p.roundingPolicy);
+        setRoundOff((p.roundOffPaise || 0) / 100);
         setLoadedVersion(p.version);
         setLoadedBillStatus(p.billStatus);
         if (p.supplierId) setCustomerId(p.supplierId);
@@ -496,6 +545,8 @@ export function DocumentComposer({
       } else if (quotation) {
         const data = await fetchQuotationDetailApi(loadId);
         const q = data.quotation || data;
+        setRoundingPolicy(editId ? q.roundingPolicy : 'NearestRupee');
+        setRoundOff(editId ? (q.roundOffPaise || 0) / 100 : 0);
         setCategory(q.invoiceKind === 'Service' || q.businessCategory === 'Service' ? 'Service' : q.businessCategory === 'UsedGoods' ? 'Used goods' : 'New goods');
         setLoadedVersion(q.version);
         if (q.customerId) setCustomerId(q.customerId);
@@ -537,6 +588,8 @@ export function DocumentComposer({
         if (fromId) {
           const data = await fetchQuotationDetailApi(fromId);
           const q = data.quotation || data;
+          setRoundingPolicy(q.roundingPolicy);
+          setRoundOff((q.roundOffPaise || 0) / 100);
           setCategory(q.invoiceKind === 'Service' || q.businessCategory === 'Service' ? 'Service' : q.businessCategory === 'UsedGoods' ? 'Used goods' : 'New goods');
           if (q.customerId) setCustomerId(q.customerId);
           if (q.taxMode) setTaxMode(q.taxMode);
@@ -569,14 +622,16 @@ export function DocumentComposer({
           }
           notify('Loaded items from quotation.');
         } else if (editId) {
-          const data = await fetchInvoiceDetailApi(editId);
+          const data = await fetchInvoiceDetailApi(editId, 'invoice');
           const inv = data.invoice || data;
           setInvoiceDiscountMode(inv.invoiceDiscountPaise ? 'Amount' : 'Percentage');
           setInvoiceDiscount((inv.invoiceDiscountPaise || inv.invoiceDiscountBps || 0)/100);
           setDiscountLabel(inv.discountLabel || '');
           setRoundOff((inv.roundOffPaise || 0)/100);
+          setRoundingPolicy(inv.roundingPolicy);
           setLoadedVersion(inv.version);
           setLoadedBillStatus(inv.status);
+          setReplacementNumber(inv.status === 'Draft' ? inv.numberReuse?.number || '' : '');
           if (inv.customerId) setCustomerId(inv.customerId);
           if (inv.invoiceDate || inv.date) setDate(inv.invoiceDate || inv.date);
           if (inv.dueDate || inv.due) setDue(inv.dueDate || inv.due);
@@ -909,6 +964,10 @@ export function DocumentComposer({
           notify(res.error || 'Failed to record and receive purchase.');
         }
       } else if (action === 'receive_pay') {
+        if (sum.total <= 0) {
+          notify('Nothing to pay. Use Receive items to record the stock.');
+          return;
+        }
         if (!postInvoiceNumber && ref) setPostInvoiceNumber(ref);
         setPayModalOpen(true);
       }
@@ -1143,6 +1202,7 @@ export function DocumentComposer({
           customerId,
           invoiceKind: (category === 'Service' ? 'Service' : 'Sale') as 'Sale' | 'Service',
           businessCategory: (category === 'Used goods' ? 'UsedGoods' : category === 'Service' ? 'Service' : 'NewGoods') as any,
+          roundingPolicy, roundOffPaise: Math.round(effectiveRoundOff * 100),
           quotationDate: date,
           validUntil: due >= date ? due : date,
           inclusive: !!inclusive,
@@ -1161,6 +1221,7 @@ export function DocumentComposer({
 
         const res = await saveQuotationApi(payload, editId, loadedVersion);
         if (res.success) {
+          markChangesSaved('[data-unsaved-scope="document-composer"]');
           notify('Quotation saved successfully.');
           const quoteId = res.quotation?._id || res.quotation?.id || id;
           router.push('/quotations/' + quoteId);
@@ -1172,7 +1233,7 @@ export function DocumentComposer({
 
       // Sales Invoice Draft
       const invoicePayload = {
-        invoiceDiscountBps, invoiceDiscountPaise, discountLabel, roundOffPaise: Math.round(roundOff * 100),
+        invoiceDiscountBps, invoiceDiscountPaise, discountLabel, roundingPolicy, roundOffPaise: Math.round(effectiveRoundOff * 100),
         idempotencyKey: `inv-save-${uid('IDEM')}`,
         customerId,
         invoiceKind: (category === 'Service' ? 'Service' : 'Sale') as 'Sale' | 'Service',
@@ -1206,10 +1267,13 @@ export function DocumentComposer({
       const draftObj = res.draft || {};
       const draftId = draftObj._id || draftObj.id || targetDraftId || id;
       const draftVer = draftObj.version || (loadedVersion ? loadedVersion + 1 : 1);
-      const draftTotalPaise = draftObj.totalPaise || Math.round(sum.total * 100);
+      const draftTotalPaise = draftObj.totalPaise ?? Math.round(sum.total * 100);
 
+      markChangesSaved('[data-unsaved-scope="document-composer"]');
       setActiveDraftId(draftId);
       setLoadedVersion(draftVer);
+      setRoundingPolicy(draftObj.roundingPolicy);
+      setRoundOff((draftObj.roundOffPaise || 0) / 100);
 
       if (action === 'save_draft') {
         notify('Invoice draft saved.');
@@ -1262,7 +1326,9 @@ export function DocumentComposer({
   }
 
   return (
-    <div className={purchase ? 'purchase-workspace' : undefined}>
+    <div className={purchase ? 'purchase-workspace' : undefined} data-unsaved-scope="document-composer">
+      <input type="hidden" data-unsaved-value name="document-stock-allocations" value={JSON.stringify(lines.map(line => ({productId: line.productId, serials: line.serials, lotId: line.lotId, stockAllocations: line.stockAllocations, directCost: line.directCost, directCostConfirmed: line.directCostConfirmed})))} readOnly />
+      <input type="hidden" data-unsaved-value name="document-attachment" value={attachmentFileId} readOnly />
       <Link className="back-link" href={purchase ? '/purchases' : quotation ? '/quotations' : '/sales'}>
         <ArrowLeft size={14} />
         Back to {purchase ? 'purchases' : quotation ? 'quotations' : 'invoices'}
@@ -1293,7 +1359,7 @@ export function DocumentComposer({
               ? pcBuildMode
                 ? 'Build a clear PC configuration estimate. Add catalogue products for stock-linked parts and placeholders for options still being decided.'
                 : 'Prepare an estimate. Stock and money stay unchanged until a sale is confirmed.'
-              : 'Add items, check the totals and issue the customer’s invoice.'
+              : replacementNumber ? `This draft will reuse ${replacementNumber} when issued.` : 'Add items, check the totals and issue the customer’s invoice.'
         }
         actions={
           <>
@@ -1313,9 +1379,9 @@ export function DocumentComposer({
                     Save draft
                   </Btn>
                   <Btn secondary disabled={busy} onClick={() => handlePurchaseAction('receive')}>
-                    Receive items · pay later
+                    {sum.total > 0 ? 'Receive items · pay later' : 'Receive items'}
                   </Btn>
-                  <Btn disabled={busy} onClick={() => handlePurchaseAction('receive_pay')}>
+                  <Btn disabled={busy || sum.total <= 0} onClick={() => handlePurchaseAction('receive_pay')}>
                     <Check size={16} />
                     Receive items & pay now
                   </Btn>
@@ -1366,8 +1432,8 @@ export function DocumentComposer({
         >
           <div className="form-body form-grid">
             <Field label={purchase ? 'Supplier *' : 'Customer *'}>
-              {purchase && isLive && <input value={supplierSearch} onChange={(e) => setSupplierSearch(e.target.value)} placeholder="Search live suppliers…" />}
-              {!purchase && isLive && <input value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} placeholder="Search live customers…" />}
+              {purchase && isLive && <input type="search" value={supplierSearch} onChange={(e) => setSupplierSearch(e.target.value)} placeholder="Search live suppliers…" />}
+              {!purchase && <><input type="search" aria-label="Search customers by name or phone" value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} placeholder="Search name or phone number…" />{isLive && customerSearchLoading && <small role="status">Searching customers…</small>}{customerSearchError && <small role="alert" className="error">{customerSearchError}</small>}</>}
               <select
                 value={customerId}
                 onChange={(e) => {
@@ -1396,7 +1462,7 @@ export function DocumentComposer({
                 }}
               >
                 <option value="">Select {purchase ? 'supplier' : 'customer'}</option>
-                {(purchase ? supplierChoices : (isLive ? customerChoices : state.customers)).map((c) => (
+                {(purchase ? supplierChoices : (isLive ? customerChoices : state.customers.filter(customer => customer.id === customerId || customerMatchesSearch(customer, customerSearch)))).map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} · {c.phone}
                   </option>
@@ -1414,7 +1480,7 @@ export function DocumentComposer({
                   }}
                 >
                   <option value="">Select a saved template</option>
-                  {state.templates.filter(t => !isLive || t.status === 'Active').map((t) => (
+                  {state.templates.filter(t => (!isLive || t.status === 'Active') && (!isNonGstTemplate(t) || isNonGstInvoice(lines) || t.id === templateId)).map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.name}
                     </option>
@@ -2063,7 +2129,7 @@ export function DocumentComposer({
               {invoiceDiscountError && <small role="alert">{invoiceDiscountError}</small>}
             </Field>
             <Field label="Discount name"><input maxLength={80} placeholder="e.g. Diwali discount" value={discountLabel} onChange={e => setDiscountLabel(e.target.value)}/></Field>
-            <Field label="Round-off adjustment (₹)"><input type="number" min="-0.99" max="0.99" step="0.01" defaultValue={roundOff || ''} key={loadedVersion} placeholder="0.00" onChange={e => setRoundOff(Number(e.target.value))}/></Field>
+            <Field label={roundingPolicy === 'NearestRupee' ? 'Automatic round off (₹)' : 'Round-off adjustment (₹)'}><input type="number" min="-0.99" max="0.99" step="0.01" value={roundingPolicy === 'NearestRupee' ? effectiveRoundOff : roundOff || ''} readOnly={roundingPolicy === 'NearestRupee'} placeholder="0.00" onChange={e => setRoundOff(Number(e.target.value))}/></Field>
           </div></Card></> )}
         {!quotation && !purchase && (
           <Card
@@ -2240,6 +2306,7 @@ export function DocumentComposer({
                 </div>
               </>
             )}
+            {effectiveRoundOff !== 0 && <div className="summary-row"><span>Round off</span><b>{money(effectiveRoundOff)}</b></div>}
             <div className="summary-row total">
               <span>Total</span>
               <b>{money(sum.total)}</b>
@@ -2265,7 +2332,7 @@ export function DocumentComposer({
                 <Btn secondary disabled={busy} onClick={() => handlePurchaseAction('receive')}>
                   Receive items · pay later
                 </Btn>
-                <Btn disabled={busy} onClick={() => handlePurchaseAction('receive_pay')}>
+                <Btn disabled={busy || sum.total <= 0} onClick={() => handlePurchaseAction('receive_pay')}>
                   Receive items & pay now
                 </Btn>
               </>
@@ -2403,7 +2470,13 @@ export function DocumentComposer({
                 .then((result) => setSupplierChoices(result.records))
                 .catch(() => { });
             } else {
-              void fetchCustomersPage({ limit: 50, q: created?.name || customerSearch.trim() || undefined, status: 'Active' })
+              if (created && 'type' in created && created.id) {
+                setCustomerChoices(current => [created, ...current.filter(customer => customer.id !== created.id)]);
+                setCustomerId(created.id);
+                setCustomerSearch(created.name);
+                return;
+              }
+              void fetchCustomersPage({ limit: 50, q: customerSearch.trim() || undefined, status: 'Active' })
                 .then((result) => {
                   setCustomerChoices(result.records);
                   const createdCustomer = created && 'type' in created ? created : result.records[0];
@@ -2533,7 +2606,7 @@ export function DocumentComposer({
           draft={issueTargetDraft}
           initialPayments={payRows}
           onIssued={(inv) => {
-            const invoiceId = inv?._id || inv?.id || issueTargetDraft.id;
+            const invoiceId = inv?.invoiceId || inv?._id || inv?.id || issueTargetDraft.id;
             router.push('/sales/' + invoiceId);
           }}
         />
@@ -2795,6 +2868,8 @@ export default function Documents({
   const [date, setDate] = useState(() => searchParams?.get('date') || '');
   const [cancel, setCancel] = useState(false);
   const [print, setPrint] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const invoicePreviewRef = useRef<HTMLDivElement>(null);
   const [batchPrintBills, setBatchPrintBills] = useState<Bill[]>([]);
   const [batchPreparing, setBatchPreparing] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState(() => searchParams?.get('category') || 'All categories');
@@ -2808,7 +2883,8 @@ export default function Documents({
   const [quotationListLoading, setQuotationListLoading] = useState(false);
 
   const [invoicePage, setInvoicePage] = useState(1);
-  const [invoicePageData, setInvoicePageData] = useState<{ records: Bill[]; total: number; totalPages: number } | null>(null);
+  const invoiceCursors = useRef(new Map<number, string>());
+  const [invoicePageData, setInvoicePageData] = useState<{ records: Bill[]; total: number; totalPages: number; nextCursor?: string | null } | null>(null);
   const [invoiceListLoading, setInvoiceListLoading] = useState(false);
   const invoiceListRequestRef = useRef(0);
 
@@ -2999,8 +3075,8 @@ export default function Documents({
       : (detailData?.invoice ? detailData.invoice : state.bills.find((b) => b.id === id && b.kind !== 'Quotation'));
 
   const invoicePaidAmount = !purchase && !quotation && record
-    ? detailData?.raw?.allocatedPaidPaise != null
-      ? detailData.raw.allocatedPaidPaise / 100
+    ? detailData?.raw?.allocatedReceiptPaise != null
+      ? detailData.raw.allocatedReceiptPaise / 100
       : Number((record as any).paid ?? paid(state, record.id))
     : 0;
   const invoiceBalanceAmount = !purchase && !quotation && record
@@ -3051,10 +3127,10 @@ export default function Documents({
           if (requestId === detailRequestRef.current) setDetailError(error instanceof Error ? error.message : 'Could not load quotation.');
         }).finally(() => { if (requestId === detailRequestRef.current) setDetailLoading(false); });
       } else {
-        fetchInvoiceDetailApi(id).then((res) => {
+        fetchInvoiceDetailApi(id, 'workspace').then((res) => {
           if (requestId !== detailRequestRef.current) return;
           if (res?.invoice) {
-            setDetailData({ invoice: mapInvoiceFromApi(res.invoice), raw: res.invoice });
+            setDetailData({ invoice: mapInvoiceFromApi(res.invoice), raw: res.invoice, receipts: res.receipts });
           }
         }).catch((error) => {
           if (requestId === detailRequestRef.current) setDetailError(error instanceof Error ? error.message : 'Could not load invoice.');
@@ -3086,7 +3162,8 @@ export default function Documents({
 
   useEffect(() => {
     if (!purchase && !quotation && !id && isLive) {
-      const params = new URLSearchParams();
+      let active = true;
+      const params = new URLSearchParams({view: 'invoices'});
       if (debouncedQ) params.set('search', debouncedQ);
       if (status !== 'All') params.set('status', status);
       if (invoicePaymentFilter !== 'All') params.set('paymentStatus', invoicePaymentFilter);
@@ -3095,16 +3172,19 @@ export default function Documents({
       if (invoiceDateFrom) params.set('dateFrom', invoiceDateFrom);
       if (invoiceDateTo) params.set('dateTo', invoiceDateTo);
       fetch(`/api/sales/summary?${params.toString()}`)
-        .then((r) => r.json())
-        .then((data) => {
-          setSalesSummary(data.summary || data);
+        .then(async response => {
+          if (!response.ok) throw new Error('Could not load sales summary.');
+          return response.json();
         })
+        .then(data => { if (active) setSalesSummary(data.summary || data); })
         .catch(() => { });
+      return () => { active = false; };
     }
   }, [purchase, quotation, id, isLive, debouncedQ, status, invoicePaymentFilter, categoryFilter, invoiceTaxFilter, invoiceDateFrom, invoiceDateTo]);
 
   useEffect(() => {
     if (!purchase || id || !isLive) return;
+    let active = true;
     setPurchaseListLoading(true);
     fetchPurchasesPage({
       page: purchasePage,
@@ -3116,23 +3196,31 @@ export default function Documents({
       paymentStatus: paymentStatusFilter === 'All' ? undefined : paymentStatusFilter,
       dateFrom: date || undefined,
       dateTo: date || undefined,
-    }).then(setPurchasePageData).catch(() => notify('Could not load purchases.')).finally(() => setPurchaseListLoading(false));
-  }, [purchase, id, isLive, purchasePage, q, docStatusFilter, billStatusFilter, receiptStatusFilter, paymentStatusFilter, date, fetchPurchasesPage, notify]);
+    }).then(data => { if (active) setPurchasePageData(data); })
+      .catch(() => { if (active) notify('Could not load purchases.'); })
+      .finally(() => { if (active) setPurchaseListLoading(false); });
+    return () => { active = false; };
+  }, [purchase, id, isLive, purchasePage, debouncedQ, docStatusFilter, billStatusFilter, receiptStatusFilter, paymentStatusFilter, date, fetchPurchasesPage, notify]);
 
   useEffect(() => { setPurchasePage(1); }, [q, docStatusFilter, billStatusFilter, receiptStatusFilter, paymentStatusFilter, date]);
 
   useEffect(() => {
     if (!quotation || purchase || id || !isLive) return;
+    let active = true;
     setQuotationListLoading(true);
     fetchQuotationsPage({
+      view: 'list',
       page: quotationPage,
       limit: 20,
-      search: q.trim() || undefined,
+      search: debouncedQ || undefined,
       status: status === 'All' ? undefined : status,
       dateFrom: date || undefined,
       dateTo: date || undefined,
-    }).then(setQuotationPageData).catch(() => notify('Could not load quotations.')).finally(() => setQuotationListLoading(false));
-  }, [quotation, purchase, id, isLive, quotationPage, q, status, date, fetchQuotationsPage, notify]);
+    }).then(data => { if (active) setQuotationPageData(data); })
+      .catch(() => { if (active) notify('Could not load quotations.'); })
+      .finally(() => { if (active) setQuotationListLoading(false); });
+    return () => { active = false; };
+  }, [quotation, purchase, id, isLive, quotationPage, debouncedQ, status, date, fetchQuotationsPage, notify]);
 
   useEffect(() => { setQuotationPage(1); }, [q, status, date]);
 
@@ -3141,9 +3229,11 @@ export default function Documents({
     const requestId = ++invoiceListRequestRef.current;
     setInvoiceListLoading(true);
     fetchInvoicesPage({
+      view: 'list',
       page: invoicePage,
+      cursor: invoiceCursors.current.get(invoicePage),
       limit: 20,
-      search: q.trim() || undefined,
+      search: debouncedQ || undefined,
       status: ['Draft', 'Issued', 'Cancelled'].includes(status) ? status : undefined,
       hasDue: invoicePaymentFilter === 'Unpaid' ? true : undefined,
       paymentStatus: invoicePaymentFilter === 'All' ? undefined : invoicePaymentFilter,
@@ -3151,12 +3241,20 @@ export default function Documents({
       taxMode: invoiceTaxFilter === 'All' ? undefined : invoiceTaxFilter,
       dateFrom: invoiceDateFrom || undefined,
       dateTo: invoiceDateTo || undefined,
-    }).then((data) => { if (requestId === invoiceListRequestRef.current) setInvoicePageData(data); })
+    }).then((data) => {
+      if (requestId !== invoiceListRequestRef.current) return;
+      if (data.nextCursor) invoiceCursors.current.set(invoicePage + 1, data.nextCursor);
+      else invoiceCursors.current.delete(invoicePage + 1);
+      setInvoicePageData(data);
+    })
       .catch(() => { if (requestId === invoiceListRequestRef.current) notify('Could not load invoices.'); })
       .finally(() => { if (requestId === invoiceListRequestRef.current) setInvoiceListLoading(false); });
   }, [quotation, purchase, id, isLive, invoicePage, debouncedQ, status, invoicePaymentFilter, categoryFilter, invoiceTaxFilter, invoiceDateFrom, invoiceDateTo, fetchInvoicesPage, notify]);
 
-  useEffect(() => { setInvoicePage(1); }, [q, status, invoicePaymentFilter, categoryFilter, invoiceTaxFilter, invoiceDateFrom, invoiceDateTo]);
+  useEffect(() => {
+    invoiceCursors.current.clear();
+    setInvoicePage(1);
+  }, [q, status, invoicePaymentFilter, categoryFilter, invoiceTaxFilter, invoiceDateFrom, invoiceDateTo, fetchInvoicesPage]);
 
   const list = (
     purchase
@@ -3224,7 +3322,24 @@ export default function Documents({
     return `/api/sales/invoices/export?${query.toString()}`;
   };
 
+  async function downloadDocumentList(format: string, url: string) {
+    if (isLive) {window.open(url, '_blank'); return;}
+    const headers = ['Document', 'Date', 'Customer / Supplier', 'Total', 'Status'];
+    const rows = list.map(record => [
+      record.id, record.date,
+      purchase ? state.suppliers.find(supplier => supplier.id === (record as Purchase).supplierId)?.name || '' :
+        state.customers.find(customer => customer.id === (record as Bill).customerId)?.name || '',
+      roundedTotal(record), record.status,
+    ]);
+    if (format === 'csv') {csvDownload('demo-documents.csv', [headers, ...rows]); return;}
+    const exports = await import('@/lib/exports');
+    const bytes = format === 'xlsx' ? await exports.workbookBytes('DEMO documents', headers, rows, 'Sample data') :
+      await exports.reportPdfBytes('DEMO documents', headers, rows, 'Sample data');
+    exports.downloadBytes('demo-documents.' + format, bytes, format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf');
+  }
+
   const prepareFilteredInvoiceBatch = async () => {
+    if (!isLive) {setBatchPrintBills(list as Bill[]); return;}
     if (batchPreparing) return;
     setBatchPreparing(true);
     try {
@@ -3280,6 +3395,28 @@ export default function Documents({
       : state.customers.find((c) => c.id === (record as Bill).customerId)
     : null;
 
+  async function downloadInvoicePdf(bill: Bill) {
+    const printable = bill.customerPrintBill || bill;
+    const template = printable.templateSnapshot ||
+      state.templates.find(candidate => candidate.id === (printable.templateId || state.defaultTemplateId)) ||
+      state.templates[0];
+    if (!template) return notify('Select a saved invoice template first.');
+    const element = invoicePreviewRef.current?.querySelector<HTMLElement>('.invoice-paper');
+    if (!element) return notify('Wait for the invoice preview to load, then try again.');
+
+    setDownloadingPdf(true);
+    try {
+      const {invoicePreviewPdfBytes, downloadBytes} = await import('@/lib/exports');
+      const bytes = await invoicePreviewPdfBytes(element, template, printable.invoiceAdjustmentSummary);
+      const invoiceNumber = detailData?.raw?.invoiceNumber || bill.id;
+      downloadBytes(invoiceNumber + '.pdf', bytes, 'application/pdf');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not download the invoice PDF.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
   async function handleExecuteReversal(e: React.FormEvent) {
     e.preventDefault();
     if (!reversalReason.trim()) return notify('Reason for reversal is required.');
@@ -3310,7 +3447,7 @@ export default function Documents({
   }
 
   return (
-    <div className={purchase ? 'purchase-workspace' : undefined}>
+    <div className={purchase ? 'purchase-workspace' : !quotation && record ? 'sales-invoice-detail' : undefined}>
       {record && (
         <Link className="back-link" href={path}>
           <ArrowLeft size={14} />
@@ -3338,11 +3475,19 @@ export default function Documents({
                   Print / PDF
                 </Btn>
               )}
-              {!purchase && !quotation && record.status !== 'Draft' && (() => {
+              {!purchase && !quotation && record.status !== 'Draft' && (
+                <Btn className="sales-invoice-download"
+                  disabled={downloadingPdf || (isLive && !detailData?.invoice?.invoiceAdjustmentSummary?.recordsLoaded)}
+                  onClick={() => void downloadInvoicePdf(record as Bill)}>
+                  <Download size={16} />
+                  {downloadingPdf ? 'Preparing PDF…' : 'Download PDF'}
+                </Btn>
+              )}
+              {!purchase && !quotation && record.status !== 'Draft' && record.status !== 'Cancelled' && (record as Bill).returnStatus !== 'Fully returned' && (() => {
                 const snapshot = detailData?.raw?.customerSnapshot;
                 const phone = snapshot?.phone || customer?.phone || '';
                 const invoiceNumber = detailData?.raw?.invoiceNumber || (record as any).invoiceNumber || record.id;
-                const totalValue = detailData?.raw?.totalPaise != null ? detailData.raw.totalPaise / 100 : roundedTotal(record);
+                const totalValue = detailData?.raw?.totalPaise != null ? effectiveInvoiceTotalPaise(detailData.raw) / 100 : roundedTotal(record);
                 const dueValue = detailData?.raw?.duePaise != null ? detailData.raw.duePaise / 100 : balance(state, record);
                 const url = whatsappUrl(phone, invoiceWhatsAppMessage({
                   customerName: snapshot?.name || customer?.name || 'Customer',
@@ -3457,7 +3602,7 @@ export default function Documents({
                   </Btn>
                 </>
               )}
-              {!purchase && !quotation && record.status !== 'Draft' && (
+              {!purchase && !quotation && record.status === 'Issued' && (
                 <>
                   {(detailData?.raw?.duePaise != null ? detailData.raw.duePaise > 0 : balance(state, record) > 0) && (
                     <Btn
@@ -3477,10 +3622,15 @@ export default function Documents({
                       Receive payment
                     </Btn>
                   )}
-                  <Link className="btn secondary" href={`/returns?reference=${id}`}>
-                    Record return
-                  </Link>
+                  {(record as Bill).returnStatus !== 'Fully returned' && (
+                    <Link className="btn secondary" href={`/returns?reference=${id}`}>
+                      Record return
+                    </Link>
+                  )}
                 </>
+              )}
+              {!purchase && !quotation && isLive && detailData?.raw && (detailData.raw.status === 'Issued' || detailData.raw.isCancelled) && (
+                <InvoiceCorrections invoice={detailData.raw} onSaved={refreshDetail} />
               )}
               {purchase && !quotation && Number((record as any).dueAmount || 0) > 0 && <>
                 <SupplierDeadline purchaseId={record.id} onSaved={refreshDetail} />
@@ -3494,45 +3644,45 @@ export default function Documents({
             <>
               {purchase ? (
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <Btn secondary onClick={() => window.open(purchaseExportUrl('csv'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('csv', purchaseExportUrl('csv'))}>
                     <Download size={14} />
                     CSV
                   </Btn>
-                  <Btn secondary onClick={() => window.open(purchaseExportUrl('xlsx'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('xlsx', purchaseExportUrl('xlsx'))}>
                     <Download size={14} />
                     XLSX
                   </Btn>
-                  <Btn secondary onClick={() => window.open(purchaseExportUrl('pdf'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('pdf', purchaseExportUrl('pdf'))}>
                     <Download size={14} />
                     PDF
                   </Btn>
                 </div>
               ) : quotation ? (
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <Btn secondary onClick={() => window.open(quotationExportUrl('csv'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('csv', quotationExportUrl('csv'))}>
                     <Download size={14} />
                     CSV
                   </Btn>
-                  <Btn secondary onClick={() => window.open(quotationExportUrl('xlsx'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('xlsx', quotationExportUrl('xlsx'))}>
                     <Download size={14} />
                     XLSX
                   </Btn>
-                  <Btn secondary onClick={() => window.open(quotationExportUrl('pdf'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('pdf', quotationExportUrl('pdf'))}>
                     <Download size={14} />
                     PDF
                   </Btn>
                 </div>
               ) : (
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <Btn secondary onClick={() => window.open(invoiceExportUrl('csv'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('csv', invoiceExportUrl('csv'))}>
                     <Download size={14} />
                     CSV
                   </Btn>
-                  <Btn secondary onClick={() => window.open(invoiceExportUrl('xlsx'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('xlsx', invoiceExportUrl('xlsx'))}>
                     <Download size={14} />
                     XLSX
                   </Btn>
-                  <Btn secondary onClick={() => window.open(invoiceExportUrl('pdf'), '_blank')}>
+                  <Btn secondary onClick={() => void downloadDocumentList('pdf', invoiceExportUrl('pdf'))}>
                     <Download size={14} />
                     PDF
                   </Btn>
@@ -3631,7 +3781,7 @@ export default function Documents({
             </Card>
             <Card title="Total quoted">
               <div className="body-pad">
-                <h2>{money(salesSummary?.quotations?.totalQuotedPaise != null ? salesSummary.quotations.totalQuotedPaise / 100 : list.reduce((n, b) => n + roundedTotal(b), 0))}</h2>
+                <h2>{money(salesSummary?.quotations?.totalQuotedPaise != null ? salesSummary.quotations.totalQuotedPaise / 100 : list.reduce((n, b) => n + (isLive && typeof (b as any).total === 'number' ? (b as any).total : roundedTotal(b)), 0))}</h2>
                 <p>Pipeline estimate total</p>
               </div>
             </Card>
@@ -3646,22 +3796,22 @@ export default function Documents({
             </Card>
             <Card title="Issued invoices">
               <div className="body-pad">
-                <h2>{salesSummary?.invoices?.issuedCount ?? list.filter((b) => b.status !== 'Draft').length}</h2>
-                <p>Active sales bills</p>
+                <h2>{salesSummary?.invoices?.issuedCount ?? list.filter((b) => b.status === 'Issued').length}</h2>
+                <p>Active issued bills</p>
               </div>
             </Card>
             <Card title="Gross invoiced">
               <div className="body-pad">
-                <h2>{money(salesSummary?.invoices?.grossTotalPaise != null ? salesSummary.invoices.grossTotalPaise / 100 : list.reduce((n, b) => n + roundedTotal(b), 0))}</h2>
-                <p>Total bill value</p>
+                <h2>{money(salesSummary?.invoices?.grossTotalPaise != null ? salesSummary.invoices.grossTotalPaise / 100 : list.reduce((n, b) => n + (isLive && typeof (b as any).total === 'number' ? (b as any).total : roundedTotal(b)), 0))}</h2>
+                <p>Original billed value before reversals</p>
               </div>
             </Card>
-            <Card title="Payments collected">
+            <Card title="Payments applied">
               <div className="body-pad">
                 <h2 style={{ color: 'var(--success, #2e7d32)' }}>
                   {money(salesSummary?.invoices?.paidPaise != null ? salesSummary.invoices.paidPaise / 100 : list.reduce((n, b) => n + paid(state, b.id), 0))}
                 </h2>
-                <p>Settled receipts</p>
+                <p>Receipts and customer balance used</p>
               </div>
             </Card>
             <Card title="Outstanding dues">
@@ -3686,7 +3836,7 @@ export default function Documents({
         <>
           <div className="document-status-strip screen-only">
             <span>
-              <Badge>{record.status}</Badge>
+              <Badge>{!purchase && !quotation && record.status !== 'Cancelled' ? (record as Bill).returnStatus || record.status : record.status}</Badge>
             </span>
             {purchase && (
               <>
@@ -3696,19 +3846,22 @@ export default function Documents({
               </>
             )}
             <span>
-              {purchase ? 'Original bill' : 'Total'} <b>{money(roundedTotal(record))}</b>
+              {purchase ? 'Original bill' : 'Total'} <b>{money(!purchase && !quotation && isLive ? Number((record as any).effectiveTotal ?? roundedTotal(record)) : roundedTotal(record))}</b>
+              {!purchase && !quotation && isLive && Boolean((record as any).adjustmentTotal) && <small>Original {money(roundedTotal(record))}</small>}
             </span>
             {!quotation && (
               <>
                 <span>
-                  Paid <b>{money(purchase ? Number((record as any).paid || 0) : invoicePaidAmount)}</b>
+                  {purchase ? 'Paid' : 'Money received'} <b>{money(purchase ? Number((record as any).paid || 0) : invoicePaidAmount)}</b>
                 </span>
                 {purchase && Number((record as any).creditedAmount || 0) > 0 && <span>Return / supplier credit <b>{money(Number((record as any).creditedAmount || 0))}</b></span>}
                 <span>
                   Balance <b>{money(purchase ? Number((record as any).dueAmount || 0) : invoiceBalanceAmount)}</b>
                 </span>
                 <Badge>
-                  {(purchase ? Number((record as any).dueAmount || 0) : invoiceBalanceAmount) === 0
+                  {!purchase && (record as Bill).paymentStatus
+                    ? (record as any).settlementLabel || ((record as Bill).paymentStatus === 'PartlyPaid' ? 'Partly paid' : (record as Bill).paymentStatus === 'Paid' && invoicePaidAmount === 0 && Number((record as any).appliedCredit || 0) > 0 ? 'Settled by credit' : (record as Bill).paymentStatus)
+                    : (purchase ? Number((record as any).dueAmount || 0) : invoiceBalanceAmount) === 0
                     ? purchase && Number((record as any).creditedAmount || 0) > 0 && Number((record as any).paid || 0) < roundedTotal(record)
                       ? 'Settled with supplier credit'
                       : 'Paid'
@@ -4128,7 +4281,9 @@ export default function Documents({
               )}
             </div>
           ) : (
-            <InvoicePaper bill={record as Bill} />
+            <div ref={invoicePreviewRef}>
+              <InvoicePaper bill={record as Bill} />
+            </div>
           )}
 
           <div className="detail-grid spaced screen-only">
@@ -4344,7 +4499,7 @@ export default function Documents({
               </thead>
               <tbody>
                 {list.map((b) => (
-                  <tr key={b.id}>
+                  <tr key={b.id} data-record-href={path + '/' + b.id}>
                     <td>
                       <Link className="record-link" href={path + '/' + b.id}>
                         {purchase
@@ -4365,7 +4520,10 @@ export default function Documents({
                         : (b as any).customerSnapshot?.name || (b as any).customerName || state.customers.find((c) => c.id === (b as Bill).customerId)?.name || 'Walk-in customer'}
                     </td>
                     <td>{dateLabel(b.date)}</td>
-                    <td className="amount">{money(purchase && isLive ? (b as Purchase).total || 0 : isLive && (b as any).total != null ? (b as any).total : roundedTotal(b))}</td>
+                    <td className="amount">
+                      {money(purchase && isLive ? (b as Purchase).total || 0 : isLive && !quotation && (b as any).effectiveTotal != null ? (b as any).effectiveTotal : isLive && (b as any).total != null ? (b as any).total : roundedTotal(b))}
+                      {!purchase && !quotation && !!(b as Bill).returnedAmount && <small>Returned {money((b as Bill).returnedAmount!)}</small>}
+                    </td>
                     {!quotation && <td>{money(purchase && isLive ? (b as Purchase).dueAmount || 0 : isLive && (b as any).dueAmount != null ? (b as any).dueAmount : balance(state, b))}</td>}
                     <td>
                       {purchase ? (
@@ -4389,11 +4547,13 @@ export default function Documents({
                             ? b.status
                             : b.status === 'Draft'
                               ? 'Draft'
+                              : b.status === 'Cancelled' ? 'Cancelled'
+                              : (b as Bill).returnStatus || (isLive && b.paymentStatus ? ((b as any).settlementLabel || (b.paymentStatus === 'PartlyPaid' ? 'Partly paid' : b.paymentStatus))
                               : (isLive && (b as any).dueAmount != null ? (b as any).dueAmount === 0 : balance(state, b) === 0)
                                 ? 'Paid'
                                 : (isLive && (b as any).paidAmount != null ? (b as any).paidAmount > 0 : paid(state, b.id) > 0)
                                   ? 'Partly paid'
-                                  : 'Unpaid'}
+                                  : 'Unpaid')}
                         </Badge>
                       )}
                     </td>
@@ -4541,9 +4701,7 @@ export default function Documents({
           onIssued={(issuedInvoice: any) => {
             setIssueModalOpen(false);
             setIssueTargetDraft(null);
-            notify(`Invoice ${issuedInvoice.invoiceNumber || issuedInvoice.id} issued successfully!`);
             refreshDetail();
-            router.push(`/sales/${issuedInvoice.id || issueTargetDraft.id}`);
           }}
         />
       )}

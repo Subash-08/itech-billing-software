@@ -1,24 +1,34 @@
 .loading-skeleton { width: 100%; min-width: 0; padding: 18px; }
 .loading-skeleton-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.loading-skeleton-heading,
-.loading-skeleton-summary > div,
-.loading-skeleton-rows span {
-  background: #e8edf4;
-  border-radius: 7px;
-  animation: loading-skeleton-pulse 1.5s ease-in-out infinite;
-}
-.loading-skeleton-heading { width: min(230px, 70%); height: 28px; margin-bottom: 20px; }
-.loading-skeleton-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 22px; }
-.loading-skeleton-summary > div { height: 94px; }
-.loading-skeleton-rows { padding: 12px; border: 1px solid #e4e9f1; border-radius: 12px; background: #fff; }
-.loading-skeleton-rows > div { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 18px; padding: 14px 4px; }
-.loading-skeleton-rows span { display: block; height: 14px; }
+.loading-skeleton :is(.loading-skeleton-heading, .loading-skeleton-subheading, .loading-skeleton-summary span, .loading-skeleton-summary b, .loading-skeleton-rows span, .loading-skeleton-fields span, .loading-skeleton-fields b, .loading-skeleton-panels > div, .loading-skeleton-detail-tabs span) { display: block; background: #e5eaf2; border-radius: 6px; animation: loading-skeleton-pulse 1.7s ease-in-out infinite; }
+.loading-skeleton-heading { width: min(250px, 70%); height: 30px; margin-bottom: 12px; }
+.loading-skeleton-subheading { width: min(420px, 88%); height: 13px; margin-bottom: 25px; }
+.loading-skeleton-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 22px; }
+.loading-skeleton-summary > div { padding: 20px; min-height: 106px; background: #fff; border: 1px solid #e0e6ef; border-radius: 12px; }
+.loading-skeleton-summary span { width: 62%; height: 12px; margin-bottom: 18px; }
+.loading-skeleton-summary b { width: 78%; height: 25px; }
+.loading-skeleton-closing .loading-skeleton-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.loading-skeleton-rows { padding: 12px; border: 1px solid #e0e6ef; border-radius: 12px; background: #fff; }
+.loading-skeleton-rows > div { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 18px; padding: 18px 4px; border-bottom: 1px solid #eef1f6; }
+.loading-skeleton-rows > div:last-child { border-bottom: 0; }
+.loading-skeleton-rows span { height: 14px; }
+.loading-skeleton-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; padding: 24px; background: #fff; border: 1px solid #e0e6ef; border-radius: 12px; }
+.loading-skeleton-fields span { width: 35%; height: 12px; margin-bottom: 10px; }
+.loading-skeleton-fields b { height: 44px; }
+.loading-skeleton-field-wide { grid-column: 1 / -1; }
+.loading-skeleton-field-wide b { height: 86px; }
+.loading-skeleton-panels { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin-bottom: 22px; }
+.loading-skeleton-panels > div { height: 210px; border: 1px solid #e0e6ef; }
+.loading-skeleton-detail-tabs { display: flex; gap: 15px; margin-bottom: 20px; }
+.loading-skeleton-detail-tabs span { width: 90px; height: 28px; }
 @keyframes loading-skeleton-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
-@media (max-width: 600px) {
+@media (max-width: 700px) {
   .loading-skeleton { padding: 12px; }
-  .loading-skeleton-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .loading-skeleton-summary, .loading-skeleton-closing .loading-skeleton-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .loading-skeleton-summary > div { padding: 15px; }
+  .loading-skeleton-panels { grid-template-columns: 1fr; }
+  .loading-skeleton-panels > div { height: 150px; }
+  .loading-skeleton-fields { grid-template-columns: 1fr; padding: 18px; gap: 20px; }
   .loading-skeleton-rows > div { gap: 10px; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .loading-skeleton-heading, .loading-skeleton-summary > div, .loading-skeleton-rows span { animation: none; }
-}
+@media (prefers-reduced-motion: reduce) { .loading-skeleton * { animation: none !important; } }

@@ -1,3 +1,4 @@
+import {timeOperation} from '@/server/request-timing';
 import {endpoint, requireIdentity, checkOrigin, jsonBody} from '@/server/auth';
 import {database} from '@/server/db';
 import {listPurchases, createPurchase, recordReceiveShortcut, recordReceiveAndPayShortcut} from '@/server/purchase-service';
@@ -13,7 +14,7 @@ export async function GET(request: Request) {
 
     const raw = Object.fromEntries(url.searchParams.entries());
     if (!raw.search && raw.q) raw.search = raw.q;
-    return listPurchases(db, identity, PurchaseListQuerySchema.parse(raw));
+    return timeOperation('read', () => listPurchases(db, identity, PurchaseListQuerySchema.parse(raw)));
   });
 }
 

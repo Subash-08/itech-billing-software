@@ -4,7 +4,7 @@ import {businessDate} from '@/lib/business-date';
 import {effectiveWarrantyStatus} from '@/lib/warranty-coverage';
 import WarrantyAdd from './warranty-add';
 import {useState, useEffect, useCallback} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {ArrowUpRight} from 'lucide-react';
 import {Warranty, dateLabel, uid} from '@/lib/domain';
 import {uploadFile} from '@/lib/upload';
@@ -298,6 +298,7 @@ export default function WarrantyPage() {
       {form && (
         <Modal title="Warranty details and claim" onClose={() => setForm(null)}>
           <form onSubmit={handleSaveClaim}>
+            <input type="hidden" data-unsaved-value name="warranty-attachments" value={JSON.stringify(claimAttachmentIds)} readOnly />
             <div className="form-body stack">
               <div className="notice">
                 {form.productSnapshot?.name || 'Product'} · {form.serialNumber || form.serial || 'Unit'}

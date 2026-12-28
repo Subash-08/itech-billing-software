@@ -1,4 +1,6 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {businessDate} from '@/lib/business-date';
 import {LoadingSkeleton} from './loading-skeleton';
 
@@ -24,6 +26,26 @@ export function IssueInvoiceModal({
   const {issueInvoiceApi, notify} = useStore();
   const [busy, setBusy] = useState(false);
   const [applyAdvance, setApplyAdvance] = useState(0);
+  const [availableBalance, setAvailableBalance] = useState<number | null>(null);
+  const [balanceLoading, setBalanceLoading] = useState(false);
+  useEffect(() => {
+    if (!isOpen || !draft.customerId) return;
+    let active = true;
+    setAvailableBalance(null);
+    setApplyAdvance(0);
+    setBalanceLoading(true);
+    fetch(`/api/sales/customers/${encodeURIComponent(draft.customerId)}/receivables`, {cache: 'no-store'})
+      .then(async response => {
+        if (!response.ok) throw new Error('Could not load customer balance');
+        const data = await response.json();
+        if (active && Number.isSafeInteger(data.availableAdvancePaise) && data.availableAdvancePaise >= 0) {
+          setAvailableBalance(data.availableAdvancePaise / 100);
+        }
+      })
+      .catch(() => {if (active) setAvailableBalance(null);})
+      .finally(() => {if (active) setBalanceLoading(false);});
+    return () => {active = false;};
+  }, [isOpen, draft.customerId]);
   const [recordExcess, setRecordExcess] = useState(false);
   const [creditLimitOverride, setCreditLimitOverride] = useState(false);
   const [creditLimitReason, setCreditLimitReason] = useState('');
@@ -34,6 +56,7 @@ export function IssueInvoiceModal({
     method: (p.method === 'Cash' ? 'Cash' : p.method === 'Card' ? 'Card' : p.method === 'UPI' || p.method === 'GPay' ? 'UPI' : 'BankTransfer'),
     amount: p.amount, reference: '',
   })));
+  const issuing = useRef(false);
   const issueAttempt = useRef<{fingerprint: string; key: string} | null>(null);
 
   if (!isOpen) return null;
@@ -45,6 +68,7 @@ export function IssueInvoiceModal({
   const effectivePaid = paymentTotal + advanceTotal;
   const remainingDue = Math.max(0, totalRupees - effectivePaid);
   const excessAmount = Math.max(0, effectivePaid - totalRupees);
+  const balanceLimit = Math.min(availableBalance ?? totalRupees, Math.max(0, totalRupees - paymentTotal));
 
   const addRow = () => {
     setPaymentRows((rows) => [...rows, {account: 'Bank', method: 'UPI', amount: '', reference: ''}]);
@@ -73,7 +97,7 @@ export function IssueInvoiceModal({
 
   const handleIssue = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (issuing.current) return;
     for (const r of paymentRows) {
       const amt = parseFloat(r.amount) || 0;
       if (!/^\d+(?:\.\d{1,2})?$/.test(r.amount.trim()) || !Number.isFinite(amt) || Math.round(amt * 100) < 1) {
@@ -97,6 +121,11 @@ export function IssueInvoiceModal({
       return;
     }
 
+    if (availableBalance !== null && advanceTotal > availableBalance) {
+      notify('Amount exceeds the customer balance available. Refresh and review the payment.');
+      return;
+    }
+
     const components = paymentRows
       .filter((r) => (parseFloat(r.amount) || 0) > 0)
       .map((r) => ({
@@ -110,6 +139,7 @@ export function IssueInvoiceModal({
     if (!issueAttempt.current || issueAttempt.current.fingerprint !== fingerprint) {
       issueAttempt.current = {fingerprint, key: `inv-issue-${crypto.randomUUID()}`};
     }
+    issuing.current = true;
     setBusy(true);
     try {
       const res = await issueInvoiceApi(draft.id, {
@@ -136,12 +166,13 @@ export function IssueInvoiceModal({
         }
       }
     } finally {
+      issuing.current = false;
       setBusy(false);
     }
   };
 
   return (
-    <Modal title={`Issue Sales Invoice · ${draft.id}`} onClose={onClose} wide>
+    <Modal title={`Issue Sales Invoice · ${draft.id}`} onClose={() => {if (!issuing.current) onClose();}} wide>
       <form onSubmit={handleIssue}>
         <div className="form-body stack">
           <div
@@ -167,17 +198,17 @@ export function IssueInvoiceModal({
             </div>
           </div>
 
-          <Field label="Apply existing customer advance (₹)" hint="Oldest available advance balances will be drawn first.">
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              max={totalRupees}
-              value={applyAdvance || ''}
-              onChange={(e) => setApplyAdvance(Math.max(0, Math.min(totalRupees, parseFloat(e.target.value) || 0)))}
-              placeholder="0.00"
-            />
-          </Field>
+          <div className="stack">
+            <Field label="Use customer balance (₹)" hint={balanceLoading ? 'Checking available balance…' : availableBalance === null ? 'Balance could not be loaded. The server will verify any amount you enter.' : `${money(availableBalance)} available to use or refund.`}>
+              <input type="number" min="0" step="0.01" max={availableBalance === null ? totalRupees : Math.min(totalRupees, availableBalance)}
+                disabled={balanceLoading || availableBalance === 0} value={applyAdvance || ''}
+                onChange={e => setApplyAdvance(Math.max(0, Math.min(totalRupees, availableBalance ?? totalRupees, parseFloat(e.target.value) || 0)))} placeholder="0.00" />
+            </Field>
+            {availableBalance !== null && availableBalance > 0 && <div className="actions">
+              <Btn secondary disabled={busy || balanceLimit <= 0} onClick={() => setApplyAdvance(Math.round(balanceLimit * 100) / 100)}>Use available balance</Btn>
+              {availableBalance > advanceTotal && <small>{money(availableBalance - advanceTotal)} stays available on the customer account.</small>}
+            </div>}
+          </div>
 
           <div>
             <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem'}}>

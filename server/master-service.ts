@@ -1,4 +1,5 @@
 import 'server-only';
+import {validateOpeningInvoiceNumbering} from './invoice-number-settings';
 import {removeAvailableStock} from './stock-adjustment-core';
 import {initializeAccountBalances} from './account-initialization';
 import {lockBusinessDay} from './business-day';
@@ -790,6 +791,26 @@ export async function listProducts(identity: Identity, query: PaginationQuery) {
   }
 
   const productCollection = col(db, 'products');
+  if (query.stock !== 'Low stock') {
+    const [records, total] = await Promise.all([
+      productCollection.aggregate([
+        {$match: filter}, {$sort: {createdAt: -1, _id: 1}}, {$skip: skip}, {$limit: limit},
+        {$lookup: {from: 'stockLots', localField: '_id', foreignField: 'productId', pipeline: [
+          {$match: {tenantId: identity.tenantId, quantityRemaining: {$gt: 0}}},
+          {$group: {_id: null, totalStock: {$sum: '$quantityRemaining'}, availableStock: {$sum: {$ifNull: ['$quantitySellable', '$quantityRemaining', 0]}}}},
+        ], as: '_listStock'}},
+        {$lookup: {from: 'serialUnits', localField: '_id', foreignField: 'productId', pipeline: [
+          {$match: {tenantId: identity.tenantId, status: 'InStock'}},
+          {$group: {_id: null, serials: {$push: '$serialOriginal'}}},
+        ], as: '_listSerials'}},
+        {$set: {stock: {$ifNull: [{$first: '$_listStock.totalStock'}, 0]}, availableStock: {$ifNull: [{$first: '$_listStock.availableStock'}, 0]}, serials: {$ifNull: [{$first: '$_listSerials.serials'}, []]}}},
+        {$unset: ['_listStock', '_listSerials']},
+      ]).toArray(),
+      productCollection.countDocuments(filter),
+    ]);
+    return {records, total, page, limit, totalPages: Math.ceil(total / limit)};
+  }
+
   const {rawProducts, total} = query.stock === 'Low stock'
     ? await productCollection.aggregate<{records: any[]; counts: {total: number}[]}>([
       {$match: filter},
@@ -1652,7 +1673,7 @@ export async function getOpeningSetup(identity: Identity) {
   };
 }
 
-export async function saveOpeningDraft(identity: Identity, input: OpeningDraftInput) {
+export async function saveOpeningDraft(identity: Identity, input: OpeningDraftInput, expectedDraftVersion?: number) {
   const client = await mongo();
   const session = client.startSession();
 
@@ -1661,6 +1682,9 @@ export async function saveOpeningDraft(identity: Identity, input: OpeningDraftIn
       const db = client.db(process.env.MONGODB_DB || 'itech_dev');
 
       const existing = await col(db, 'openingSetups').findOne({tenantId: identity.tenantId}, {session});
+      if (expectedDraftVersion !== undefined && expectedDraftVersion !== (existing?.draftVersion || 0)) {
+        throw new AppError(409, 'A newer opening draft is saved. Use Refresh draft to load it before saving. Your older screen has not overwritten any data.');
+      }
       if (existing?.status === 'Finalized') {
         throw new AppError(400, 'Opening setup has already been finalized and locked. Corrections require audited adjustments.');
       }
@@ -1698,6 +1722,9 @@ export async function saveOpeningDraft(identity: Identity, input: OpeningDraftIn
         }
       }
 
+      const invoiceNumbering = input.invoiceNumbering ?? existing?.invoiceNumbering;
+      if (invoiceNumbering) await validateOpeningInvoiceNumbering(db, identity, invoiceNumbering, session);
+
       const nextVersion = (existing?.draftVersion || 0) + 1;
 
       const draftRecord = {
@@ -1710,6 +1737,7 @@ export async function saveOpeningDraft(identity: Identity, input: OpeningDraftIn
         draftReceivables: input.draftReceivables,
         draftPayables: input.draftPayables,
         draftStockLots: input.draftStockLots,
+        ...(invoiceNumbering ? {invoiceNumbering} : {}),
         updatedAt: new Date(),
         updatedBy: identity.userId,
       };
@@ -1872,6 +1900,8 @@ export async function finalizeOpeningSetup(identity: Identity, options?: Finaliz
           tenantId: identity.tenantId,
           productId: lot.productId,
           lotType: 'Opening',
+          lotNumber: lot.batchNumber || lotId,
+          batchNumber: lot.batchNumber || '',
           receivedDate: lot.receivedDate || draft.cutoffDate,
           quantityReceived: lot.qty,
           quantityRemaining: lot.qty,
@@ -1964,6 +1994,10 @@ export async function finalizeOpeningSetup(identity: Identity, options?: Finaliz
         );
       }
 
+      if (draft.invoiceNumbering) {
+        await validateOpeningInvoiceNumbering(db, identity, draft.invoiceNumbering, session, true);
+      }
+
       // 5. Mark setup as Finalized and permanent lock
       const finalizedRecord = {
         tenantId: identity.tenantId,
@@ -1974,6 +2008,7 @@ export async function finalizeOpeningSetup(identity: Identity, options?: Finaliz
         draftReceivables: draft.draftReceivables,
         draftPayables: draft.draftPayables,
         draftStockLots: draft.draftStockLots,
+        ...(draft.invoiceNumbering ? {invoiceNumbering: draft.invoiceNumbering} : {}),
         finalizedAt: new Date(),
         finalizedBy: identity.userId,
         updatedAt: new Date(),

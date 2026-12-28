@@ -1,3 +1,4 @@
+import {timeOperation} from '@/server/request-timing';
 import {endpoint, requireIdentity, checkOrigin, jsonBody} from '@/server/auth';
 import {database, AppError} from '@/server/db';
 import {createInvoiceDraft, listInvoices} from '@/server/sales-service';
@@ -12,7 +13,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const params = Object.fromEntries(url.searchParams);
     if (!params.search && params.q) params.search = params.q;
-    return listInvoices(db, identity, params);
+    return timeOperation('read', () => listInvoices(db, identity, params, url.searchParams.get('view') === 'list', url.searchParams.get('cursor') ?? undefined));
   });
 }
 

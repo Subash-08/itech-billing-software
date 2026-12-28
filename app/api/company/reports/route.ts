@@ -1,3 +1,4 @@
+import {invoiceReturnStatus} from '@/lib/invoice-settlement';
 import {endpoint, requireIdentity, requireProfit} from '@/server/auth';
 import {database, AppError} from '@/server/db';
 import {col} from '@/server/purchase-service';
@@ -5,8 +6,15 @@ import {todayInKolkata} from '@/server/purchase-schema';
 import {isValidCalendarDate} from '@/server/master-schema';
 import {signedAccountMovementPaise} from '@/server/account-initialization';
 import {invoiceReportFilter} from '@/lib/report-filters';
+import {getDatedInvoiceEvents} from '@/server/invoice-dated-events';
 
 export const runtime = 'nodejs';
+
+const MAX_REPORT_ROWS = 10000;
+function checkReportRows<T>(rows: T[]): T[] {
+  if (rows.length > MAX_REPORT_ROWS) throw new AppError(400, 'This report exceeds 10,000 records. Choose a shorter date range or a customer or supplier filter.');
+  return rows;
+}
 
 export async function GET(request: Request) {
   return endpoint(async () => {
@@ -37,15 +45,23 @@ export async function GET(request: Request) {
           invoiceDate: {$gte: from, $lte: to}};
 
         const invoices = await col(db, 'invoices').find(query, {projection: {
-          invoiceNumber: 1, invoiceDate: 1, customerId: 1, customerSnapshot: 1, businessCategory: 1,
+          invoiceNumber: 1, archivedInvoiceNumber: 1, invoiceDate: 1, customerId: 1, customerSnapshot: 1, businessCategory: 1,
           totalPaise: 1, creditedReturnPaise: 1, allocatedPaidPaise: 1, allocatedReceiptPaise: 1,
-          allocatedAdvancePaise: 1, duePaise: 1, taxMode: 1,
-          ...(reportType === 'Tax summary' ? {lines: 1} : {}),
-        }}).sort({invoiceDate: -1}).toArray();
+          allocatedAdvancePaise: 1, duePaise: 1, taxMode: 1, isCancelled: 1,
+          ...(reportType === 'Tax summary' ? {lines: 1} : {'lines.quantity': 1, 'lines.returnedQuantity': 1, status: 1, cancelledAt: 1}),
+        }}).sort({invoiceDate: -1}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const customers = reportType === 'Tax summary' ? [] : await col(db, 'customers').find({
           tenantId, _id: {$in: [...new Set(invoices.map(invoice => invoice.customerId))]},
-        }, {projection: {name: 1}}).toArray();
+        }, {projection: {name: 1}}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const custMap = new Map(customers.map((c) => [c._id, c.name]));
+        const candidateCorrections = checkReportRows(await getDatedInvoiceEvents(db, tenantId, from, to, undefined,
+          customerId && !customerId.startsWith('All ') ? customerId : undefined, MAX_REPORT_ROWS + 1));
+        const correctedInvoices = candidateCorrections.length ? await col(db, 'invoices').find({
+          ...invoiceReportFilter({tenantId, customerId, category, paymentStatus}),
+          _id: {$in: [...new Set(candidateCorrections.map(adjustment => adjustment.invoiceId))]},
+        }, {projection: {_id: 1, businessCategory: 1, customerSnapshot: 1}}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows) : [];
+        const correctedById = new Map(correctedInvoices.map(invoice => [invoice._id, invoice]));
+        const corrections = candidateCorrections.filter(adjustment => correctedById.has(adjustment.invoiceId));
 
         if (reportType === 'Tax summary') {
           const rows = invoices.map((b) => {
@@ -56,7 +72,7 @@ export async function GET(request: Request) {
             const igst = lines.reduce((s: number, l: any) => s + (l.igstPaise || 0), 0) / 100;
             const total = (b.totalPaise || 0) / 100;
             return [
-              b.invoiceNumber || b._id,
+              b.invoiceNumber || b.archivedInvoiceNumber || b._id,
               b.invoiceDate,
               b.taxMode || 'Intra-state',
               taxable,
@@ -66,20 +82,27 @@ export async function GET(request: Request) {
               total,
             ];
           });
+          rows.push(...corrections.map(adjustment => [
+            (adjustment.adjustmentNumber || adjustment._id) + '  -  ' + (adjustment.invoiceNumber || adjustment.invoiceId),
+            adjustment.date, adjustment.taxPolicy === 'Commercial' ? 'Commercial adjustment (tax unchanged)' : adjustment.taxMode || 'Tax adjustment', adjustment.taxPolicy === 'Commercial' ? 0 : (adjustment.taxableBasePaise || 0) / 100,
+            (adjustment.cgstPaise || 0) / 100, (adjustment.sgstPaise || 0) / 100,
+            (adjustment.igstPaise || 0) / 100, (adjustment.totalPaise || 0) / 100,
+          ]));
           return {
-            headers: ['Invoice', 'Date', 'Supply type', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total'],
-            rows,
+            headers: ['Invoice / adjustment', 'Date', 'Supply type', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total'],
+            rows: checkReportRows(rows),
           };
         }
 
         const rows = invoices.map((b) => {
           const total = (b.totalPaise || 0) / 100;
-          const returnCredits = (b.creditedReturnPaise || 0) / 100;
-          const netBilled = Math.max(0, total - returnCredits);
+          // Return credits are dated rows below, not a cumulative rewrite of this sale.
+          const returnCredits = 0;
+          const netBilled = total;
           const paid = (b.allocatedPaidPaise ?? ((b.allocatedReceiptPaise || 0) + (b.allocatedAdvancePaise || 0))) / 100;
           const due = (b.duePaise || 0) / 100;
           return [
-            b.invoiceNumber || b._id,
+            b.invoiceNumber || b.archivedInvoiceNumber || b._id,
             b.invoiceDate,
             custMap.get(b.customerId) || b.customerSnapshot?.name || 'Customer',
             b.businessCategory || 'Sale',
@@ -88,11 +111,21 @@ export async function GET(request: Request) {
             netBilled,
             paid,
             due,
+            b.isCancelled || b.cancelledAt || b.status === 'Cancelled' ? 'Cancelled' : invoiceReturnStatus(b.lines) || 'Issued',
           ];
         });
+        rows.push(...corrections.map(adjustment => [
+          (adjustment.adjustmentNumber || adjustment._id) + '  -  ' + (adjustment.invoiceNumber || adjustment.invoiceId),
+          adjustment.date, correctedById.get(adjustment.invoiceId)?.customerSnapshot?.name || 'Customer',
+          correctedById.get(adjustment.invoiceId)?.businessCategory || 'Adjustment',
+          adjustment.kind === 'Return' ? 0 : (adjustment.totalPaise || 0) / 100,
+          adjustment.kind === 'Return' ? -(adjustment.totalPaise || 0) / 100 : 0,
+          (adjustment.totalPaise || 0) / 100, 0, 0,
+          adjustment.kind === 'Cancellation' ? 'Cancellation' : adjustment.kind === 'Return' ? 'Return' : 'Adjustment',
+        ]));
         return {
-          headers: ['Invoice', 'Date', 'Customer', 'Category', 'Gross billed', 'Return credits', 'Net billed', 'Collected', 'Due'],
-          rows,
+          headers: ['Invoice / adjustment', 'Date', 'Customer', 'Category', 'Gross billed', 'Return credits', 'Net billed', 'Receipts / advance applied', 'Current due', 'Record status'],
+          rows: checkReportRows(rows),
         };
       }
 
@@ -109,10 +142,10 @@ export async function GET(request: Request) {
         const purchases = await col(db, 'purchases').find(query, {projection: {
           purchaseNumber: 1, orderDate: 1, supplierId: 1, supplierSnapshot: 1, receiptStatus: 1,
           totalPaise: 1, creditedLiabilityPaise: 1, allocatedPaidPaise: 1, duePaise: 1,
-        }}).sort({orderDate: -1}).toArray();
+        }}).sort({orderDate: -1}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const suppliers = await col(db, 'suppliers').find({
           tenantId, _id: {$in: [...new Set(purchases.map(purchase => purchase.supplierId))]},
-        }, {projection: {name: 1}}).toArray();
+        }, {projection: {name: 1}}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const suppMap = new Map(suppliers.map((s) => [s._id, s.name]));
 
         const rows = purchases.map((p) => [
@@ -127,18 +160,18 @@ export async function GET(request: Request) {
         ]);
         return {
           headers: ['Purchase', 'Date', 'Supplier', 'Receipt status', 'Original total', 'Supplier credits', 'Paid', 'Due'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 
       case 'Inventory': {
         const products = await col(db, 'products').find({tenantId, status: 'Active'}, {
           projection: {name: 1, category: 1, sellingPricePaise: 1},
-        }).sort({name: 1}).toArray();
+        }).sort({name: 1}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const buckets = await col(db, 'stockLots').aggregate([
-          {$match: {tenantId}}, {$group: {_id: '$productId',
+          {$match: {tenantId, productId: {$in: products.map(product => product._id)}}}, {$group: {_id: '$productId',
             sellable: {$sum: '$quantitySellable'}, reserved: {$sum: '$quantityReserved'}, defective: {$sum: '$quantityDefective'}}}
-        ]).toArray();
+        ]).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const stock = new Map(buckets.map(l => [l._id, l]));
         const rows = products.map((p) => {
           const l = stock.get(p._id);
@@ -147,7 +180,7 @@ export async function GET(request: Request) {
         });
         return {
           headers: ['Product ID', 'Product', 'Category', 'On hand', 'Available', 'Price'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 
@@ -159,7 +192,7 @@ export async function GET(request: Request) {
             category: {$in: ['Expense', 'ExpenseReversal']},
           })
           .sort({date: -1})
-          .toArray();
+          .limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
 
         const rows = movements.map((m) => [
           m.date,
@@ -170,7 +203,7 @@ export async function GET(request: Request) {
         ]);
         return {
           headers: ['Date', 'Payee', 'Reason', 'Account', 'Amount'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 
@@ -183,26 +216,26 @@ export async function GET(request: Request) {
         };
         if (customerId && customerId !== 'All customers') query.customerId = customerId;
 
-        const [invoices, customers] = await Promise.all([
-          col(db, 'invoices').find(query).sort({dueDate: 1}).toArray(),
-          col(db, 'customers').find({tenantId}, {projection: {name: 1}}).toArray(),
-        ]);
+        const invoices = await col(db, 'invoices').find(query).sort({dueDate: 1}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
+        const opening = await col(db, 'openingReceivables').find({
+          tenantId, remainingAmountPaise: {$gt: 0}, date: {$lte: to},
+          ...(customerId && !customerId.startsWith('All ') ? {customerId} : {}),
+        }).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
+        const partyIds = [...new Set([...invoices.map(row => row.customerId), ...opening.map(row => row.customerId)])];
+        const customers = await col(db, 'customers').find({tenantId, _id: {$in: partyIds}}, {projection: {name: 1}}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const custMap = new Map(customers.map((c) => [c._id, c.name]));
 
         const rows = invoices.map((b) => [
-          b.invoiceNumber || b._id,
+          b.invoiceNumber || b.archivedInvoiceNumber || b._id,
           custMap.get(b.customerId) || 'Customer',
           b.promisedPaymentDate || b.dueDate,
           (b.duePaise || 0) / 100,
         ]);
-        const opening = await col(db, 'openingReceivables').find({
-          tenantId, remainingAmountPaise: {$gt: 0}, date: {$lte: to},
-          ...(customerId && !customerId.startsWith('All ') ? {customerId} : {}),
-        }).toArray();
+
         rows.push(...opening.map(o => [o.reference || o._id, custMap.get(o.customerId) || 'Opening balance', o.date, o.remainingAmountPaise / 100]));
         return {
           headers: ['Bill', 'Party', 'Due date', 'Current balance'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 
@@ -215,10 +248,13 @@ export async function GET(request: Request) {
         };
         if (supplierId && supplierId !== 'All suppliers') query.supplierId = supplierId;
 
-        const [purchases, suppliers] = await Promise.all([
-          col(db, 'purchases').find(query).sort({dueDate: 1}).toArray(),
-          col(db, 'suppliers').find({tenantId}, {projection: {name: 1}}).toArray(),
-        ]);
+        const purchases = await col(db, 'purchases').find(query).sort({dueDate: 1}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
+        const opening = await col(db, 'openingPayables').find({
+          tenantId, remainingAmountPaise: {$gt: 0}, date: {$lte: to},
+          ...(supplierId && !supplierId.startsWith('All ') ? {supplierId} : {}),
+        }).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
+        const partyIds = [...new Set([...purchases.map(row => row.supplierId), ...opening.map(row => row.supplierId)])];
+        const suppliers = await col(db, 'suppliers').find({tenantId, _id: {$in: partyIds}}, {projection: {name: 1}}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const suppMap = new Map(suppliers.map((s) => [s._id, s.name]));
 
         const rows = purchases.map((p) => [
@@ -227,14 +263,11 @@ export async function GET(request: Request) {
           p.promisedPaymentDate || p.dueDate,
           (p.duePaise || 0) / 100,
         ]);
-        const opening = await col(db, 'openingPayables').find({
-          tenantId, remainingAmountPaise: {$gt: 0}, date: {$lte: to},
-          ...(supplierId && !supplierId.startsWith('All ') ? {supplierId} : {}),
-        }).toArray();
+
         rows.push(...opening.map(o => [o.reference || o._id, suppMap.get(o.supplierId) || 'Opening balance', o.date, o.remainingAmountPaise / 100]));
         return {
           headers: ['Bill', 'Party', 'Due date', 'Current balance'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 
@@ -251,7 +284,7 @@ export async function GET(request: Request) {
         const jobs = await col(db, 'serviceJobs').find(query, {projection: {
           jobNumber: 1, customerSnapshot: 1, 'device.brand': 1, 'device.model': 1, status: 1,
           'estimate.estimatedCostPaise': 1, finalAmountPaise: 1,
-        }}).sort({createdAt: -1}).toArray();
+        }}).sort({createdAt: -1}).limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows);
         const rows = jobs.map((j) => [
           j.jobNumber || j._id,
           j.customerSnapshot?.name || 'Customer',
@@ -262,7 +295,7 @@ export async function GET(request: Request) {
         ]);
         return {
           headers: ['Job', 'Customer', 'Device', 'Status', 'Estimate', 'Final service amount'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 
@@ -271,11 +304,11 @@ export async function GET(request: Request) {
           col(db, 'customerReturns')
             .find({tenantId, date: {$gte: from, $lte: to}})
             .sort({date: -1})
-            .toArray(),
+            .limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows),
           col(db, 'supplierReturns')
             .find({tenantId, date: {$gte: from, $lte: to}})
             .sort({date: -1})
-            .toArray(),
+            .limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows),
         ]);
 
         const rows = [
@@ -300,7 +333,7 @@ export async function GET(request: Request) {
         ];
         return {
           headers: ['Adjustment', 'Type', 'Original bill', 'Date', 'Quantity', 'Refund / supplier credit', 'Status'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 
@@ -332,18 +365,18 @@ export async function GET(request: Request) {
         const [invoices, adjustments] = await Promise.all([
           col(db, 'invoices')
             .find({...invoiceFilter, invoiceDate: {$gte: from, $lte: to}}, {projection: {
-              invoiceNumber: 1, invoiceDate: 1, businessCategory: 1, manualProfitPaise: 1, calculatedProfitPaise: 1,
+              invoiceNumber: 1, archivedInvoiceNumber: 1, invoiceDate: 1, businessCategory: 1, manualProfitPaise: 1, calculatedProfitPaise: 1,
             }})
             .sort({invoiceDate: -1})
-            .toArray(),
+            .limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows),
           col(db, 'manualProfitAdjustments')
             .aggregate(adjustmentPipeline)
-            .toArray(),
+            .limit(MAX_REPORT_ROWS + 1).toArray().then(checkReportRows),
         ]);
 
         const rows = [
           ...invoices.map((b) => [
-            b.invoiceNumber || b._id,
+            b.invoiceNumber || b.archivedInvoiceNumber || b._id,
             b.invoiceDate,
             b.businessCategory || 'Sale',
             (b.manualProfitPaise ?? b.calculatedProfitPaise) !== null && (b.manualProfitPaise ?? b.calculatedProfitPaise) !== undefined
@@ -361,7 +394,7 @@ export async function GET(request: Request) {
         ];
         return {
           headers: ['Invoice', 'Date', 'Category', 'Profit (automatic or override)'],
-          rows,
+          rows: checkReportRows(rows),
         };
       }
 

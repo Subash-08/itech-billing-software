@@ -483,6 +483,8 @@ export interface PurchaseDocument {
 
   lines: Array<PurchaseProductLine | PurchaseChargeLine>;
 
+  roundingPolicy?: 'NearestRupee';
+  roundOffPaise?: number;
   subtotalPaise: number;
   taxTotalPaise: number;
   totalPaise: number;
@@ -529,6 +531,8 @@ export interface PurchaseProductLine {
   creditedLiabilityPaise: number;
   allocatedPaidPaise: number;
   remainingDuePaise: number;
+  /** Liability only; excluded from GST and inventory cost. */
+  liabilityRoundOffPaise?: number;
 }
 
 export interface PurchaseChargeLine {
@@ -550,6 +554,8 @@ export interface PurchaseChargeLine {
   creditedLiabilityPaise: number;
   allocatedPaidPaise: number;
   remainingDuePaise: number;
+  /** Liability only; excluded from GST and inventory cost. */
+  liabilityRoundOffPaise?: number;
 }
 
 export interface PurchaseReceiptDocument {
@@ -834,7 +840,7 @@ export interface TenantAccountBalanceDocument {
 export interface TenantCounterDocument {
   _id: string; // "CNT-{tenantId}-{sequenceType}-{year}"
   tenantId: string;
-  sequenceType: 'Purchase' | 'Receipt' | 'Payment' | 'CreditNote' | 'Return' | 'Refund' | 'Advance' | 'Quotation' | 'Invoice' | 'ServiceInvoice' | 'ServiceJob' | 'Enquiry';
+  sequenceType: 'Purchase' | 'Receipt' | 'Payment' | 'CreditNote' | 'Return' | 'Refund' | 'Advance' | 'Quotation' | 'Invoice' | 'ServiceInvoice' | 'NonGstInvoice' | 'ServiceJob' | 'Enquiry';
   year: string;
   currentValue: number;
   updatedAt: Date;
@@ -904,12 +910,29 @@ export function calculateLinePaise(params: {
   };
 }
 
+/** Applies only to newly created purchases or drafts already carrying this policy.
+ * Keep the adjustment separate from line value, taxes, and stock cost.
+ */
+export function applyPurchaseRounding<T extends {totalPaise: number; remainingDuePaise: number; liabilityRoundOffPaise?: number}>(lines: T[]) {
+  const originalTotal = lines.reduce((sum, line) => sum + line.totalPaise, 0);
+  const roundOffPaise = Math.round(originalTotal / 100) * 100 - originalTotal;
+  let remaining = roundOffPaise;
+  for (const line of lines) {
+    const adjustment = remaining < 0 ? -Math.min(-remaining, line.totalPaise) : (line.totalPaise > 0 ? remaining : 0);
+    line.liabilityRoundOffPaise = adjustment;
+    line.remainingDuePaise = line.totalPaise + adjustment;
+    remaining -= adjustment;
+  }
+  return {roundingPolicy: 'NearestRupee' as const, roundOffPaise};
+}
+
 export function calculatePurchaseDocumentTotals(lines: Array<{
   taxableBasePaise: number;
   taxAmountPaise: number;
   totalPaise: number;
   creditedLiabilityPaise?: number;
   allocatedPaidPaise?: number;
+  liabilityRoundOffPaise?: number;
 }>) {
   let subtotalPaise = 0;
   let taxTotalPaise = 0;
@@ -920,7 +943,7 @@ export function calculatePurchaseDocumentTotals(lines: Array<{
   for (const l of lines) {
     subtotalPaise += l.taxableBasePaise;
     taxTotalPaise += l.taxAmountPaise;
-    totalPaise += l.totalPaise;
+    totalPaise += l.totalPaise + (l.liabilityRoundOffPaise || 0);
     creditedLiabilityPaise += l.creditedLiabilityPaise || 0;
     allocatedPaidPaise += l.allocatedPaidPaise || 0;
   }

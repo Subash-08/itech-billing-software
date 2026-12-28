@@ -1,6 +1,6 @@
 'use client';
 import {useState} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {Plus,Pencil,Trash2} from 'lucide-react';
 import {ServiceItem} from '@/lib/extensions';
 import {uid,money} from '@/lib/domain';

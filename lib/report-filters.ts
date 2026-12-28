@@ -11,6 +11,7 @@ export function invoiceReportFilter({tenantId, customerId, category, paymentStat
   if (customerId && customerId !== 'All customers') query.customerId = customerId;
   if (paymentStatus === 'Paid') query.duePaise = 0;
   if (paymentStatus === 'Unpaid / partial') query.duePaise = {$gt: 0};
+  if (query.duePaise !== undefined) query.isCancelled = {$ne: true};
   if (category === 'Tax invoices') {
     query.lines = {$elemMatch: {taxBasisPoints: {$gt: 0}, taxTreatment: {$nin: ['Exempt', 'NonGST']}}};
   } else if (category === 'Non-GST invoices') {

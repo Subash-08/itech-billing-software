@@ -1,5 +1,6 @@
 import 'server-only';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import {inflateRawSync} from 'node:zlib';
 import {AppError} from './db';
 
@@ -79,8 +80,28 @@ export async function readImportWorkbook(bytes: ArrayBuffer): Promise<ExcelJS.Wo
       expanded += length;
     }
     if (offset !== end || !names.has('[Content_Types].xml') || !names.has('xl/workbook.xml')) throw invalid();
+    // Some valid exporters use an explicit prefix for the spreadsheet namespace.
+    // ExcelJS does not recognise their root elements (for example x:workbook).
+    // Normalise only these known spreadsheet parts after ZIP safety validation.
+    const archive = await JSZip.loadAsync(zip);
+    let normalized = false;
+    for (const name of names) {
+      if (!/^xl\/(?:workbook|styles|sharedStrings)\.xml$/.test(name) && !/^xl\/worksheets\/[^/]+\.xml$/.test(name)) continue;
+      const entry = archive.file(name);
+      if (!entry) continue;
+      const xml = await entry.async('string');
+      const root = xml.match(/<(\w+):(workbook|worksheet|styleSheet|sst)\b([^>]*)>/);
+      if (!root || /\sxmlns\s*=/.test(root[3])) continue;
+      const prefix = root[1];
+      const declaration = new RegExp(`xmlns:${prefix}=(['"])http://schemas\\.openxmlformats\\.org/spreadsheetml/2006/main\\1`);
+      if (!declaration.test(root[3])) continue;
+      archive.file(name, xml.replace(new RegExp(`(<\\/?)${prefix}:`, 'g'), '$1')
+        .replace(declaration, 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'));
+      normalized = true;
+    }
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(bytes);
+    const compatible = normalized ? await archive.generateAsync({type: 'nodebuffer', compression: 'DEFLATE'}) : zip;
+    await workbook.xlsx.load(new Uint8Array(compatible).buffer);
     return workbook;
   } catch (error) {
     if (error instanceof AppError) throw error;

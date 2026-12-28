@@ -1,16 +1,20 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {isNonGstTemplate} from '@/lib/extensions';
+import {isNonGstInvoice} from '@/lib/invoice-numbering';
 import ExportButtons from './export-buttons';
 import ReportPartyFilter from './report-party-filter';
 import {LoadingSkeleton} from './loading-skeleton';
 import {businessDate} from '@/lib/business-date';
 import {useState, useEffect, useCallback, useRef} from 'react';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {Download, Printer, ArrowUpRight, BarChart3, LockKeyhole} from 'lucide-react';
 import {money, roundedTotal, balance, available, credits, paid, totals} from '@/lib/domain';
 import {useStore} from './store';
 import {PageHead, Card, Btn, Modal, Field, Empty, csvDownload} from './ui';
 import {PrintDialog} from './templates';
-import {InvoicePaper} from './documents';
+import {TemplateInvoice as InvoicePaper} from './templates';
 import {mapInvoiceFromApi} from '@/lib/mappers';
 
 const reportNames = [
@@ -35,7 +39,7 @@ export default function Reports() {
   const [customer, setCustomer] = useState('All customers');
   const [supplier, setSupplier] = useState('All suppliers');
   const [paymentStatus, setPaymentStatus] = useState('All payments');
-  const [template, setTemplate] = useState(state.defaultTemplateId);
+  const [template, setTemplate] = useState('');
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState('Sales');
   const [from, setFrom] = useState(TODAY.slice(0, 8) + '01');
@@ -394,7 +398,9 @@ export default function Reports() {
             sub={
               report === 'Inventory' || report.includes('dues')
                 ? 'Current balances; date range does not reconstruct a historical stock or due balance.'
-                : `${from} to ${to}`
+                : report === 'Tax summary'
+                  ? `${from} to ${to} · Original invoice tax. Review the Returns report separately for returned goods and credits.`
+                  : `${from} to ${to}`
             }
           >
             <div className="toolbar screen-only">
@@ -503,7 +509,8 @@ export default function Reports() {
                           value={template}
                           onChange={(e) => setTemplate(e.target.value)}
                         >
-                          {state.templates.map((t) => (
+                          <option value="">Saved invoice layouts</option>
+                          {state.templates.filter(t => t.status !== 'Archived' && (!isNonGstTemplate(t) || (selected.length > 0 && invoiceExportBills.filter(bill => selected.includes(bill.id)).every(bill => isNonGstInvoice(bill.lines))))).map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.name}
                             </option>
@@ -540,7 +547,7 @@ export default function Reports() {
                         </thead>
                         <tbody>
                           {invoiceExportBills.map((b) => (
-                            <tr key={b.id}>
+                            <tr key={b.id} data-record-href={'/sales/' + b.id}>
                               <td>
                                 <input
                                   aria-label={'Select ' + b.id}
@@ -631,6 +638,7 @@ export default function Reports() {
       {batch && (
         <PrintDialog
           bills={isLive ? liveBatchBills : bills.filter((b) => selected.includes(b.id))}
+          initialLayout={template}
           onClose={() => {setBatch(false); setLiveBatchBills([]);}}
         />
       )}

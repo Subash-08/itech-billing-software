@@ -1,4 +1,6 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {useRef, useState} from 'react';
 import {Btn, Modal, Field} from './ui';
 export default function SupplierDeadline({purchaseId, onSaved}: {purchaseId: string; onSaved: () => void}) {

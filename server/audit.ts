@@ -11,7 +11,7 @@ const ALLOWLISTS: Record<string, string[]> = {
   stockAdjustment: ['productId', 'delta', 'serials', 'reason', 'idempotencyKey'],
   serviceCatalog: ['name', 'category', 'description', 'ratePaise', 'taxBasisPoints', 'sac', 'warranty', 'active', 'status'],
   invoiceTemplate: ['name', 'title', 'paper', 'orientation', 'fontSize', 'accent', 'borders', 'striped', 'logoPosition', 'fields', 'columns', 'footer', 'currentRevision', 'isDefault', 'status'],
-  openingSetup: ['status', 'cutoffDate', 'openingCashPaise', 'openingBankPaise', 'receivablesCount', 'payablesCount', 'lotsCount', 'serialsCount'],
+  openingSetup: ['status', 'cutoffDate', 'invoiceNumbering', 'openingCashPaise', 'openingBankPaise', 'receivablesCount', 'payablesCount', 'lotsCount', 'serialsCount'],
   purchase: ['purchaseNumber', 'supplierId', 'orderDate', 'supplierInvoiceNumber', 'supplierInvoiceDate', 'documentStatus', 'billStatus', 'receiptStatus', 'paymentStatus', 'totalPaise', 'duePaise', 'notes'],
   purchaseReceipt: ['receiptNumber', 'purchaseId', 'purchaseNumber', 'receiptDate', 'lines'],
   supplierPayment: ['paymentNumber', 'supplierId', 'date', 'totalAmountPaise', 'allocatedAmountPaise', 'advanceAmountPaise', 'method', 'reference', 'isReversed'],
@@ -20,7 +20,7 @@ const ALLOWLISTS: Record<string, string[]> = {
   purchaseReturn: ['returnNumber', 'supplierId', 'purchaseId', 'quantity', 'totalReturnCreditPaise', 'status'],
   supplierRefund: ['refundNumber', 'supplierId', 'advanceId', 'amountPaise', 'account', 'isReversed'],
   quotation: ['quotationNumber', 'customerId', 'quotationDate', 'validUntil', 'status', 'totalPaise', 'version', 'notes'],
-  invoice: ['invoiceNumber', 'customerId', 'invoiceDate', 'status', 'totalPaise', 'duePaise', 'receiptId', 'advanceUsedPaise', 'creditLimitOverride', 'creditLimitOverrideReason', 'notes'],
+  invoice: ['invoiceNumber', 'reusedFromInvoiceId', 'customerId', 'invoiceDate', 'status', 'totalPaise', 'duePaise', 'receiptId', 'advanceUsedPaise', 'creditLimitOverride', 'creditLimitOverrideReason', 'notes'],
   stockReservation: ['reservationNumber', 'customerId', 'productId', 'lotId', 'quantity', 'remainingQuantity', 'status', 'expiresAt'],
   customerReceipt: ['receiptNumber', 'customerId', 'date', 'totalAmountPaise', 'allocatedAmountPaise', 'advanceAmountPaise', 'method', 'reference', 'isReversed'],
   customerAllocation: ['sourceType', 'sourceId', 'targetType', 'targetId', 'amountPaise', 'isReversal'],
@@ -102,7 +102,7 @@ export async function listAuditHistory(
   const [records, total] = await Promise.all([
     db.collection<AuditRecord>('auditHistory')
       .find(filter)
-      .sort({timestamp: -1})
+      .sort({timestamp: -1, _id: -1})
       .skip(skip)
       .limit(limit)
       .toArray(),

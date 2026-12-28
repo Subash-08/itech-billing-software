@@ -1,9 +1,12 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import {markChangesSaved} from './unsaved-changes';
 import {businessDate} from '@/lib/business-date';
 import {LoadingSkeleton} from './loading-skeleton';
 import {useState, useEffect, useCallback, useRef} from 'react';
-import Link from 'next/link';
-import {useSearchParams} from 'next/navigation';
+import Link from '@/components/workspace-navigation';
+import {useSearchParams} from '@/components/workspace-navigation';
 import {useStore} from './store';
 import {money, roundedTotal, uid} from '@/lib/domain';
 import {START_DATE, nextDate, isLocked, dayFacts, closeDay, assertOpen} from '@/lib/closing';
@@ -39,15 +42,18 @@ export default function Daybook() {
   const bulkIdemKeyRef = useRef<{key: string; batchFingerprint: string} | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const dashboardRequest=useRef(0),listRequest=useRef(0);
 
   const fetchDashboard = useCallback(async () => {
     if (!isLive || !date) return;
+    const request=++dashboardRequest.current;
     setIsLoading(true);
     setLoadError('');
     try {
       const res = await fetch(`/api/closings/${date}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not load closing data for date.');
+      if(request!==dashboardRequest.current)return;
       setLiveDashboard(data);
 
       // Pre-fill draft counts if present
@@ -67,27 +73,28 @@ export default function Daybook() {
         setHoliday(data.closing.status === 'Holiday');
       }
     } catch (err: any) {
-      setLoadError(err.message || 'Error loading closing dashboard.');
+      if(request===dashboardRequest.current)setLoadError(err.message || 'Error loading closing dashboard.');
     } finally {
-      setIsLoading(false);
+      if(request===dashboardRequest.current)setIsLoading(false);
     }
-  }, [date, isLive, companySession?.profitUnlocked]);
+  }, [date, isLive, companySession?.tenantId, companySession?.profitUnlocked]);
 
   const fetchList = useCallback(async () => {
     if (!isLive || date) return;
+    const request=++listRequest.current;
     setIsLoading(true);
     setLoadError('');
     try {
       const res = await fetch(`/api/closings?page=${page + 1}&limit=14`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not load closing list.');
-      setLiveList(data);
+      if(request===listRequest.current)setLiveList(data);
     } catch (err: any) {
-      setLoadError(err.message || 'Error loading closings list.');
+      if(request===listRequest.current)setLoadError(err.message || 'Error loading closings list.');
     } finally {
-      setIsLoading(false);
+      if(request===listRequest.current)setIsLoading(false);
     }
-  }, [page, date, isLive, companySession?.profitUnlocked]);
+  }, [page, date, isLive, companySession?.tenantId, companySession?.profitUnlocked]);
 
   const fetchHolidays = useCallback(async () => {
     if (!isLive) return;
@@ -121,15 +128,9 @@ export default function Daybook() {
     }
   }, [isLive]);
 
-  useEffect(() => {
-    if (date) {
-      fetchDashboard();
-    } else {
-      fetchList();
-      fetchHolidays();
-    }
-    fetchMissedDays();
-  }, [date, fetchDashboard, fetchList, fetchHolidays, fetchMissedDays]);
+  useEffect(()=>{if(date)void fetchDashboard();return()=>{dashboardRequest.current++;};},[date,fetchDashboard]);
+  useEffect(()=>{if(!date){void fetchList();void fetchHolidays();}return()=>{listRequest.current++;};},[date,fetchList,fetchHolidays]);
+  useEffect(()=>{void fetchMissedDays();},[fetchMissedDays]);
 
   // Fallback calculations for demo/offline
   const days: string[] = [];
@@ -158,6 +159,7 @@ export default function Daybook() {
           audit: [{id: uid('LOG'), action: 'Daily profit saved', detail: date + ' · ' + role}, ...s.audit],
         };
       }, 'Profit entries saved.');
+      markChangesSaved('[data-unsaved-scope="day-profit"]');
       setDraftProfits({});
       return;
     }
@@ -192,6 +194,7 @@ export default function Daybook() {
       if (!res.ok) throw new Error(data.error || 'Failed to save profit entries.');
 
       notify('Profit entries saved successfully.');
+      markChangesSaved('[data-unsaved-scope="day-profit"]');
       setDraftProfits({});
       fetchDashboard();
     } catch (err: any) {
@@ -226,6 +229,7 @@ export default function Daybook() {
         throw new Error(data.error || 'Failed to save draft.');
       }
 
+      markChangesSaved('[data-unsaved-scope="day-counts"]');
       notify('Reconciliation draft saved. Your entered counts are preserved.');
     } catch (err: any) {
       notify(err.message || 'Error saving draft.');
@@ -239,7 +243,7 @@ export default function Daybook() {
         notify('Save your profit changes first.');
         return;
       }
-      run(
+      const closed = run(
         s =>
           closeDay(
             s,
@@ -250,6 +254,7 @@ export default function Daybook() {
           ),
         'Day closed. Balances carry forward and this day is now read-only.'
       );
+      if (closed) markChangesSaved('[data-unsaved-scope="day-counts"]');
       return;
     }
 
@@ -290,6 +295,7 @@ export default function Daybook() {
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Daily closing failed.');
+      markChangesSaved('[data-unsaved-scope="day-counts"]');
 
       delete closeIdemKeyRef.current[date];
       notify(
@@ -407,6 +413,7 @@ export default function Daybook() {
     }
   };
 
+  if(isLive&&date&&!liveDashboard)return <div className="daily-closing-page"><PageHead title={'Daily Closing · '+date} description="Loading sales, settlement and account balances for this date." actions={<Link className="btn secondary" href="/profit">All days</Link>}/>{loadError?<div className="notice" role="alert">{loadError}<Btn secondary onClick={()=>void fetchDashboard()}>Retry</Btn></div>:<LoadingSkeleton variant="closing" label="Loading daily closing…"/>}</div>;
   return (
     <div className="daily-closing-page">
       <PageHead
@@ -549,7 +556,7 @@ export default function Daybook() {
                   <tbody>
                     {isLive && liveList?.days
                       ? liveList.days.map((d: any) => (
-                          <tr key={d.date}>
+                          <tr key={d.date} data-record-href={'/profit?date=' + d.date}>
                             <td>
                               <strong>{d.date}</strong>
                             </td>
@@ -595,7 +602,7 @@ export default function Daybook() {
                           const v = dayFacts(state, d);
                           const c = state.closings.find(x => x.date === d);
                           return (
-                            <tr key={d}>
+                            <tr key={d} data-record-href={'/profit?date=' + d}>
                               <td>{d}</td>
                               <td>{money(v.sales)}</td>
                               <td>
@@ -658,7 +665,7 @@ export default function Daybook() {
           </div>
 
           <div className="grid-3">
-            <Card title="Sales Invoiced">
+            <Card title="Sales after adjustments">
               <div className="body-pad">
                 <h2>
                   {money(
@@ -669,9 +676,12 @@ export default function Daybook() {
                 </h2>
                 <p>
                   {isLive
-                    ? `${liveDashboard?.invoices?.length || 0} invoices issued today`
-                    : `Invoices issued today`}
+                    ? `${liveDashboard?.invoices?.length || 0} invoices issued on this date`
+                    : `Invoices issued on this date`}
                 </p>
+                {isLive && Boolean(liveDashboard?.summary?.salesAdjustmentPaise) && <small>
+                  Original {money((liveDashboard?.summary?.originalSalesTotalPaise || 0) / 100)} · Adjustments {money((liveDashboard?.summary?.salesAdjustmentPaise || 0) / 100)}
+                </small>}
               </div>
             </Card>
             <Card title="Money Received Today">
@@ -735,36 +745,43 @@ export default function Daybook() {
             </Card>
           </div>
 
-          <Card title="Sales and profit review">
+          <Card title="Sales and profit review" unsavedScope="day-profit">
+            <p className="body-pad">Daily sales include corrections posted on this date only. Invoice values, dues and settlement details below show the current position, including later returns or payments.</p>
             <div className="table-wrap">
               <table>
                 <thead>
                   <tr>
                     <th>Invoice / Customer</th>
-                    <th>Invoice Amount</th>
-                    <th>Outstanding Due</th>
-                    <th>Payment Status</th>
+                    <th>Invoice value</th>
+                    <th>Current due</th>
+                    <th>Payment / settlement</th>
                     <th>Profit review (₹)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {isLive && liveDashboard?.invoices
                     ? liveDashboard.invoices.map((inv: any) => (
-                        <tr key={inv._id}>
+                        <tr key={inv._id} data-record-href={'/sales/' + inv._id}>
                           <td>
                             <Link className="record-link" href={'/sales/' + inv._id}>
                               {inv.invoiceNumber}
                             </Link>
                             <small>{inv.customerName}</small>
                           </td>
-                          <td>{money(inv.totalPaise / 100)}</td>
+                          <td>{inv.adjustmentTotalPaise ? <div>
+                            <small>Original {money((inv.originalTotalPaise ?? inv.totalPaise) / 100)}</small>
+                            <small>{inv.adjustmentTotalPaise < 0 ? 'Reduction' : 'Increase'} {money(inv.adjustmentTotalPaise / 100)}</small>
+                            <strong>Adjusted {money(inv.effectiveTotalPaise / 100)}</strong>
+                          </div> : money(inv.totalPaise / 100)}</td>
                           <td>{money(inv.duePaise / 100)}</td>
                           <td>
-                            <Badge>{inv.paymentStatus}</Badge>
-                            <small>Paid {money(inv.allocatedPaidPaise / 100)}</small>
+                            <Badge>{inv.isCancelled ? 'Cancelled' : inv.returnStatus || inv.settlementLabel || (inv.paymentStatus === 'PartlyPaid' ? 'Partly paid' : inv.paymentStatus)}</Badge>
+                            <small>Money received {money((inv.receiptPaise ?? inv.allocatedPaidPaise ?? 0) / 100)}</small>
+                            {inv.advancePaise > 0 && <small>Advance applied {money(inv.advancePaise / 100)}</small>}
+                            {inv.creditPaise > 0 && <small>Credit applied {money(inv.creditPaise / 100)}</small>}
                           </td>
                           <td>
-                            {isClosed ? (
+                            {isClosed || inv.profitReadOnly ? (
                               <span>{inv.effectiveProfitPaise != null ? money(inv.effectiveProfitPaise / 100) : 'Locked'}</span>
                             ) : inv.isProfitPending ? (
                               <input
@@ -796,16 +813,16 @@ export default function Daybook() {
                         (liveDashboard?.adjustments || []).map((adj: any) => (
                           <tr key={adj._id} style={{background: '#fffbeb'}}>
                             <td>
-                              <strong>{adj.triggerType === 'CustomerReturn' ? 'Customer Return Adjustment' : adj.triggerType}</strong>
-                              <small>{adj.reason || adj.originalDocumentNumber}</small>
+                              <strong>{adj.triggerType === 'CustomerReturn' ? 'Customer return' : adj.triggerType === 'InvoiceCorrection' ? 'Invoice correction' : adj.triggerType === 'InvoiceCancellation' ? 'Invoice cancellation' : adj.triggerType === 'InvoiceTaxReclassification' ? 'GST recalculation' : adj.triggerType}</strong>
+                              <small>{adj.originalDocumentNumber}</small><small>{adj.reason}</small>{adj.date && <small>Posted {adj.date}</small>}
                             </td>
-                            <td>—</td>
+                            <td>{adj.invoiceAmountAdjustmentPaise != null ? <>{money(adj.invoiceAmountAdjustmentPaise / 100)}<small>Included in this day’s sales</small></> : '—'}</td>
                             <td>—</td>
                             <td>
-                              <Badge>{adj.isPending ? 'Pending Review' : 'Adjusted'}</Badge>
+                              <Badge>{adj.isPending ? 'Pending review' : 'Recorded'}</Badge><small>{adj.isPending ? 'Profit review needed' : 'Already included · no new entry needed'}</small>
                             </td>
                             <td>
-                              {isClosed ? (
+                              {isClosed || adj.profitReadOnly ? (
                                 <span>
                                   {adj.signedAdjustmentPaise !== null && adj.signedAdjustmentPaise !== undefined
                                     ? money(adj.signedAdjustmentPaise / 100)
@@ -876,7 +893,7 @@ export default function Daybook() {
             )}
           </Card>
 
-          <Card title="Check cash and Bank/GPay">
+          <Card title="Check cash and Bank/GPay" unsavedScope="day-counts">
             <div className="table-wrap">
               <table>
                 <thead>

@@ -1,3 +1,8 @@
+import {invoiceSettlementPresentation} from './invoice-settlement';
+
+import {customerInvoicePrintProjection} from './customer-invoice-print';
+
+import {invoiceAdjustmentSummary, invoicePaymentStatus} from './invoice-liability';
 import {businessDate} from './business-date';
 import { Customer, Supplier, Product, Enquiry } from './domain';
 import { ServiceItem, InvoiceTemplate } from './extensions';
@@ -130,6 +135,8 @@ export function mapPurchaseFromApi(doc: any) {
     placeOfSupply: doc.placeOfSupply || 'Tamil Nadu',
     notes: doc.notes || '',
     attachmentFileId: doc.attachmentFileId,
+    roundingPolicy: doc.roundingPolicy,
+    roundOff: (doc.roundOffPaise || 0) / 100,
     total: (doc.totalPaise || 0) / 100,
     subtotal: (doc.subtotalPaise || 0) / 100,
     taxTotal: (doc.taxTotalPaise || 0) / 100,
@@ -355,20 +362,22 @@ export function mapAllocationFromApi(doc: any) {
 }
 
 export function mapInvoiceFromApi(doc: any) {
-  const snap = doc.status === 'Issued' && doc.issuedSnapshot ? doc.issuedSnapshot : doc;
-  return {
+  const settlement = invoiceSettlementPresentation(doc);
+  const snap = doc.issuedSnapshot && (doc.status === 'Issued' || doc.status === 'Cancelled') ? doc.issuedSnapshot : doc;
+  const mapped = {
     id: doc._id || doc.id,
     invoiceDiscountPaise: snap.invoiceDiscountPaise || 0,
     discountLabel: snap.discountLabel || '', invoiceDiscountBps: snap.invoiceDiscountBps || 0,
-    invoiceNumber: snap.invoiceNumber || doc.invoiceNumber || '',
+    invoiceNumber: snap.invoiceNumber || doc.invoiceNumber || doc.archivedInvoiceNumber || '',
     customerId: doc.customerId || '',
     date: snap.invoiceDate || doc.invoiceDate || '',
     due: snap.dueDate || doc.dueDate || doc.invoiceDate || '',
     promisedPaymentDate: doc.promisedPaymentDate,
     kind: (snap.invoiceKind || doc.invoiceKind || 'Sale') as any,
     category: ((snap.businessCategory || doc.businessCategory) === 'NewGoods' ? 'New goods' : (snap.businessCategory || doc.businessCategory) === 'UsedGoods' ? 'Used goods' : 'Service') as any,
-    status: doc.status || 'Draft',
+    status: settlement.isCancelled ? 'Cancelled' : doc.status || 'Draft',
     lines: (snap.lines || doc.lines || []).map((l: any) => ({
+      printAmountsPaise: l.printAmountsPaise,
       invoiceLineDiscountPaise: l.invoiceLineDiscountPaise || 0,
       invoiceDiscountBps: snap.invoiceDiscountBps || 0,
       invoiceLineId: l.lineId || l._id || l.id,
@@ -409,11 +418,51 @@ export function mapInvoiceFromApi(doc: any) {
     shipTo: snap.shipTo || doc.shipTo,
     sourceId: doc.sourceQuotationId,
     total: (snap.totalPaise || doc.totalPaise || 0) / 100,
-    paid: ((doc.totalPaise || 0) - (doc.duePaise || 0)) / 100,
+    paid: (doc.allocatedReceiptPaise ?? Math.max(0, (doc.allocatedPaidPaise || 0) - (doc.allocatedAdvancePaise || 0))) / 100,
+    appliedCredit: ((doc.allocatedAdvancePaise || 0) + (doc.allocatedCreditPaise || 0)) / 100,
+    returnStatus: settlement.returnStatus ?? undefined,
+    returnedAmount: (doc.creditedReturnPaise || 0) / 100,
+    paymentStatus: invoicePaymentStatus(doc),
+    settlementLabel: settlement.settlementLabel,
+    invoiceAdjustmentSummary: invoiceAdjustmentSummary(doc, doc.invoiceAdjustments),
+    adjustmentTotal: (doc.adjustmentTotalPaise || 0) / 100,
+    effectiveTotal: ((doc.totalPaise || 0) + (doc.adjustmentTotalPaise || 0)) / 100,
     dueAmount: (doc.duePaise || 0) / 100,
     version: doc.version,
+    roundingPolicy: doc.roundingPolicy,
     roundOff: (doc.roundOffPaise || 0) / 100,
   };
+  const print = customerInvoicePrintProjection(doc, doc.invoiceAdjustments);
+  const customerPrintBill = print ? {...mapped, lines: print.lines.map((l: any) => ({
+      printAmountsPaise: l.printAmountsPaise,
+      invoiceLineDiscountPaise: l.invoiceLineDiscountPaise || 0,
+      invoiceDiscountBps: print.invoiceDiscountBps || 0,
+      invoiceLineId: l.lineId || l._id || l.id,
+      productId: l.productId || '',
+      name: l.productSnapshot?.name || l.serviceSnapshot?.name || l.description || '',
+      description: l.details || l.productSnapshot?.description || l.serviceSnapshot?.description || '',
+      qty: l.quantity || 0,
+      rate: (l.unitRatePaise || 0) / 100,
+      discount: (l.discountValue || 0) / 100,
+      discountType: l.discountType || 'Percentage',
+      tax: (l.taxBasisPoints || 0) / 100,
+      taxTreatment: (l.taxTreatment || 'Taxable') as 'Taxable' | 'Exempt' | 'NonGST',
+      priceEntryMode: (l.priceEntryMode || (l.inclusive === false ? 'Exclusive' : 'Inclusive')) as 'Inclusive' | 'Exclusive',
+      directCost: l.directCostPaise == null ? undefined : l.directCostPaise / 100,
+      directCostConfirmed: l.directCostConfirmed === true,
+      returnedQuantity: l.returnedQuantity || 0,
+      serials: (l.stockAllocations || []).flatMap((a: any) => a.serials || []),
+      hsn: l.hsn || '',
+      warranty: l.warrantyMonths || 0,
+      lineType: l.lineType || 'Product',
+      stockAllocations: l.stockAllocations || [],
+      clientLineKey: l.clientLineKey || l.lineId,
+    })),
+    inclusive: false, total: print.totalPaise / 100, isCustomerPrintCopy: true,
+    discountLabel: '', invoiceDiscountBps: 0, invoiceDiscountPaise: 0,
+    invoiceAdjustmentSummary: undefined,
+  } : undefined;
+  return {...mapped, customerPrintBill};
 }
 
 export function mapQuotationFromApi(doc: any) {
@@ -457,6 +506,8 @@ export function mapQuotationFromApi(doc: any) {
     billTo: doc.billTo,
     shipTo: doc.shipTo,
     total: (doc.totalPaise || 0) / 100,
+    roundingPolicy: doc.roundingPolicy,
+    roundOff: (doc.roundOffPaise || 0) / 100,
     paid: 0,
     dueAmount: (doc.totalPaise || 0) / 100,
     version: doc.version,
@@ -487,6 +538,8 @@ export function mapEnquiryFromApi(doc: any): Enquiry {
   return {
     id: doc._id || doc.id,
     customerId: doc.customerId || '',
+    customerSnapshot: doc.customerSnapshot,
+    version: doc.version,
     date: doc.date || (doc.createdAt ? new Date(doc.createdAt).toISOString().slice(0, 10) : businessDate()),
     source: doc.source || '',
     category: doc.category || 'New laptop',

@@ -1,5 +1,6 @@
 import type {CSSProperties, ReactNode} from 'react';
 import {Bill, State, lineTotal, totals, invoiceDiscountSummary} from '@/lib/domain';
+import {isNonGstInvoice} from '@/lib/invoice-numbering';
 import {InvoiceTemplate} from '@/lib/extensions';
 import {amountWords} from '@/lib/amount-words';
 
@@ -13,7 +14,7 @@ export default function ReferenceInvoice({bill, template: t, shop, customer, sup
   const sum = totals(bill);
   const discounts = invoiceDiscountSummary(bill);
   const showDiscounts = !supplier && bill.kind !== 'Quotation' && f.invoiceDiscount !== false && Boolean(discounts.items || discounts.invoice);
-  const cols = t.columns.filter(c => c.show);
+  const cols = t.columns.filter(c => c.show && !(bill.isCustomerPrintCopy && c.id === 'discount'));
   const buyer = bill.billTo || customer;
   const number = (bill as any).invoiceNumber || (bill as any).quotationNumber || bill.id;
   const draft = bill.status === 'Draft';
@@ -44,8 +45,8 @@ export default function ReferenceInvoice({bill, template: t, shop, customer, sup
   const quantityUnits = [...new Set(quantityLines.map(l => (l as any).unit || 'Nos'))];
   const totalQuantityLabel = quantityUnits.length === 1 ? `${totalQuantity} ${quantityUnits[0]}` : `${totalQuantity}`;
   const hasShipTo = Boolean(bill.shipTo && [bill.shipTo.name,bill.shipTo.address,bill.shipTo.phone,bill.shipTo.state,bill.shipTo.postalCode].some(v => v?.trim()));
-  return <div className="print-area"><article className={`invoice-paper template-paper reference-paper ${draft ? 'draft-document' : ''} ${t.borders ? '' : 'reference-no-borders'}`} style={{'--reference-font':`${t.fontSize}px`,'--invoice-accent':t.accent} as CSSProperties}>
-    <header className="ref-title"><h2>{title}</h2><i>{draft ? 'DRAFT - NOT A TAX INVOICE' : '(ORIGINAL FOR RECIPIENT)'}</i></header>
+  return <div className="print-area"><article className={`invoice-paper template-paper reference-paper ${bill.status === 'Cancelled' ? 'cancelled-invoice-paper' : ''} ${draft ? 'draft-document' : ''} ${t.borders ? '' : 'reference-no-borders'}`} style={{'--reference-font':`${t.fontSize}px`,'--invoice-accent':t.accent} as CSSProperties}>
+    <header className="ref-title"><h2>{bill.status === 'Cancelled' && 'CANCELLED · '}{title}</h2><i>{draft ? 'DRAFT - NOT A TAX INVOICE' : '(ORIGINAL FOR RECIPIENT)'}</i></header>
     <div className="ref-box">
       <section className="ref-heading">
         <div className="ref-parties">
@@ -78,8 +79,8 @@ export default function ReferenceInvoice({bill, template: t, shop, customer, sup
         {f.subtotal && <tr className="ref-tax">{cells({description:<i>Taxable value</i>,amount:num(sum.base)})}</tr>}
         {f.taxes && rates.flatMap(g => (inter ? [['IGST',g.igst,g.rate] as const] : [['CGST',g.cgst,g.rate/2] as const,['SGST',g.sgst,g.rate/2] as const]).filter(([,amount]) => amount !== 0).map(([name,amount,rate]) => <tr key={`${name}-${g.rate}`} className="ref-tax">{cells({description:<b><i>OUTPUT {name} {rate}%</i></b>,rateExcl:rate,per:'%',amount:<b>{num(amount)}</b>})}</tr>))}
         <tr className="ref-filler" aria-hidden="true">{cells({})}</tr>
-        {showDiscounts && discounts.items > 0 && <tr>{cells({description:'Item discounts (before GST)',amount:num(-discounts.items / 100)})}</tr>}
-        {showDiscounts && discounts.invoice > 0 && <tr>{cells({description:bill.discountLabel || 'Invoice discount (before GST)',amount:num(-discounts.invoice / 100)})}</tr>}
+        {showDiscounts && discounts.items > 0 && <tr>{cells({description:isNonGstInvoice(bill.lines) ? 'Item discounts' : 'Item discounts (before GST)',amount:num(-discounts.items / 100)})}</tr>}
+        {showDiscounts && discounts.invoice > 0 && <tr>{cells({description:bill.discountLabel || (isNonGstInvoice(bill.lines) ? 'Invoice discount' : 'Invoice discount (before GST)'),amount:num(-discounts.invoice / 100)})}</tr>}
         {!!bill.roundOff && <tr>{cells({description:'Round off',amount:num(bill.roundOff)})}</tr>}
         {f.grandTotal && <tr className="ref-total">{cells({description:'Total',qty:<b>{totalQuantityLabel}</b>,amount:<b>₹ {num(sum.total)}</b>})}</tr>}
       </tbody></table>

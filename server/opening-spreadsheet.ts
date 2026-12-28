@@ -1,4 +1,5 @@
 import 'server-only';
+import {assertInventorySpreadsheetImportEnabled} from './inventory-import-access';
 import ExcelJS from 'exceljs';
 import {AppError, database} from './db';
 import {CalendarDateSchema, DraftPayableSchema, DraftStockLotSchema} from './master-schema';
@@ -13,6 +14,8 @@ const headers = {
 const sheetNames = {stock: 'Opening stock', payables: 'Opening payables'};
 
 export async function openingTemplate(kind: OpeningSheet, tenantId: string) {
+  const db = await database();
+  await assertInventorySpreadsheetImportEnabled(db, tenantId);
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(sheetNames[kind], {views: [{state: 'frozen', ySplit: 1}]});
   sheet.addRow(headers[kind]).font = {bold: true, color: {argb: 'FFFFFFFF'}};
@@ -28,7 +31,6 @@ export async function openingTemplate(kind: OpeningSheet, tenantId: string) {
   guide.addRow([kind === 'stock'
     ? 'Use published Product IDs and one serial per tracked unit, separated by line breaks or commas.'
     : 'Use active Supplier IDs and the amount still unpaid at cutoff. Enter payments separately after cutoff.']);
-  const db = await database();
   const records = await db.collection(kind === 'stock' ? 'products' : 'suppliers')
     .find({tenantId, status: 'Active'}, {projection: {name: 1, isSerialTracked: 1}})
     .sort({name: 1, _id: 1}).limit(5001).toArray();
@@ -55,15 +57,24 @@ function moneyPaise(value: string): number {
 }
 
 export async function previewOpeningSheet(bytes: ArrayBuffer, kind: OpeningSheet, tenantId: string, cutoff: string) {
+  const db = await database();
+  await assertInventorySpreadsheetImportEnabled(db, tenantId);
   if (!CalendarDateSchema.safeParse(cutoff).success) throw new AppError(400, 'Choose a valid opening cutoff first.');
   const workbook = await readImportWorkbook(bytes);
   const sheet = workbook.getWorksheet(sheetNames[kind]);
-  if (!sheet || headers[kind].some((header, index) => sheet.getRow(1).getCell(index + 1).text.trim() !== header)) {
-    throw new AppError(400, 'Use the download template for this import and keep its headers.');
+  if (!sheet) {
+    if (workbook.getWorksheet('Products')) {
+      throw new AppError(400, 'This is a product-list file. Use Import product list to create products. To add quantities, upload the opening-stock file here.');
+    }
+    throw new AppError(400, `This file needs a sheet named "${sheetNames[kind]}". Found: ${workbook.worksheets.map(item => item.name).join(', ') || 'no sheets'}. Download the template from this dialog.`);
+  }
+  const mismatch = headers[kind].findIndex((header, index) => sheet.getRow(1).getCell(index + 1).text.trim() !== header);
+  if (mismatch !== -1) {
+    const found = sheet.getRow(1).getCell(mismatch + 1).text.trim();
+    throw new AppError(400, `Column ${mismatch + 1} must be "${headers[kind][mismatch]}". Found "${found || '(blank)'}". Keep the template headings in row 1.`);
   }
   if (sheet.rowCount > 501) throw new AppError(400, 'Import up to 500 rows per file.');
-  const db = await database();
-  const setup = await db.collection('openingSetups').findOne({tenantId}, {projection: {status: 1}});
+  const setup = await db.collection('openingSetups').findOne({tenantId});
   if (setup?.status === 'Finalized') throw new AppError(409, 'Opening balances are finalized.');
   const lookup = new Set<string>();
   const entries: {rowNumber: number; values: string[]; error?: string}[] = [];
@@ -84,8 +95,9 @@ export async function previewOpeningSheet(bytes: ArrayBuffer, kind: OpeningSheet
   const records = await db.collection<{_id: string; tenantId: string; status: string; name: string; isSerialTracked?: boolean}>(kind === 'stock' ? 'products' : 'suppliers')
     .find({_id: {$in: [...lookup]}, tenantId, status: 'Active'}, {projection: {name: 1, isSerialTracked: 1}}).toArray();
   const byId = new Map(records.map(record => [String(record._id), record]));
-  const serialsInFile = new Set<string>();
-  const billsInFile = new Set<string>();
+  const serialsInFile = new Set<string>((setup?.draftStockLots || []).flatMap((lot: {serials?: string[]}) => (lot.serials || []).map(canonicalSerialKey)));
+  const billsInFile = new Set<string>((setup?.draftPayables || []).map((bill: {supplierId: string; reference: string}) => JSON.stringify([bill.supplierId, bill.reference.trim().toLowerCase()])));
+  const lotsInFile = new Set<string>((setup?.draftStockLots || []).filter((lot: {serials?: string[]}) => !lot.serials?.length).map((lot: {productId: string; receivedDate?: string; qty: number; costPaise: number}) => JSON.stringify([lot.productId, lot.receivedDate || cutoff, lot.qty, lot.costPaise])));
   const rows = entries.map(({rowNumber, values, error}) => {
     try {
       if (error) throw new Error(error);
@@ -104,6 +116,9 @@ export async function previewOpeningSheet(bytes: ArrayBuffer, kind: OpeningSheet
         }
         const keys = serials.map(canonicalSerialKey);
         if (new Set(keys).size !== keys.length || keys.some(key => serialsInFile.has(key))) throw new Error('Duplicate serial in this upload.');
+        const lotKey = JSON.stringify([lot.productId, lot.receivedDate || cutoff, lot.qty, lot.costPaise]);
+        if (!keys.length && lotsInFile.has(lotKey)) throw new Error('Stock lot already exists in the draft or this upload. Combine matching quantities before importing.');
+        if (!keys.length) lotsInFile.add(lotKey);
         keys.forEach(key => serialsInFile.add(key));
         return {rowNumber, name: record.name, lot};
       }

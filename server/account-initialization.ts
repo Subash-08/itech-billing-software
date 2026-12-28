@@ -96,6 +96,12 @@ export async function initializeAccountBalances(db: Db, tenantId: string, sessio
 
 export async function ensureAccountBalances(db: Db, tenantId: string, session?: ClientSession): Promise<void> {
   if (!session) {
+    const [settings, rows] = await Promise.all([
+      db.collection<any>('companySettings').findOne({tenantId}, {projection:{phase3Migration:1}}),
+      db.collection<any>('tenantAccountBalances').find({tenantId,account:{$in:[...accounts]}}, {projection:{account:1,balancePaise:1}}).limit(3).toArray(),
+    ]);
+    if (settings?.phase3Migration?.status === 'Completed' && settings.phase3Migration.version >= 2 && rows.length === 2 &&
+        accounts.every(account => rows.filter(row => row.account === account && Number.isSafeInteger(row.balancePaise) && row.balancePaise >= 0).length === 1)) return;
     const owned = (await mongo()).startSession();
     try { await owned.withTransaction(() => ensureAccountBalances(db, tenantId, owned)); }
     finally { await owned.endSession(); }

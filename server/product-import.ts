@@ -1,4 +1,5 @@
 import 'server-only';
+import {assertInventorySpreadsheetImportEnabled} from './inventory-import-access';
 import {createHash} from 'node:crypto';
 import {Workbook, type CellValue} from 'exceljs';
 import type {ClientSession, Db} from 'mongodb';
@@ -275,7 +276,7 @@ async function review(
     productDocuments.push(...await db.collection<CatalogueProduct>('products').find({
       tenantId: identity.tenantId,
       ...(draft.mode === 'add' ? {name: {$in: names}} : {_id: {$in: pendingIds}}),
-    }, {session}).toArray());
+    }, {session, collation: {locale: 'en', strength: 2}}).toArray());
   }
 
   const products = new Map(productDocuments.map(product => [product._id, product]));
@@ -322,7 +323,7 @@ async function review(
       if (values.id || values.revision) errors.push('Clear Product ID and Revision when adding a new product.');
       const name = values.name?.toLowerCase() ?? '';
       if (knownNames.has(name) || (nameCounts.get(name) ?? 0) > 1) {
-        warnings.push('Another product has this name. Verify that you want a separate catalogue entry.');
+        errors.push('This product name already exists or is repeated in this workbook. Use the existing product for opening stock, or give a different product a distinct name.');
       }
     }
 
@@ -349,7 +350,8 @@ async function renderDraft(db: Db, identity: Identity, draft: ImportDraft): Prom
 
 export async function listCatalogueDrafts(identity: Identity) {
   const db = await database();
-  const records = await drafts(db).find({tenantId: identity.tenantId}, {
+  await assertInventorySpreadsheetImportEnabled(db, identity.tenantId);
+  const records = await drafts(db).find({tenantId: identity.tenantId, mode: 'add'}, {
     projection: {mode: 1, rowCount: 1, appliedCount: 1, createdAt: 1, updatedAt: 1},
   }).sort({updatedAt: -1}).limit(50).toArray();
   return {drafts: records.map(summary)};
@@ -359,6 +361,7 @@ export async function getCatalogueDraft(identity: Identity, id: string) {
   const db = await database();
   const draft = await drafts(db).findOne(draftFilter(identity, id));
   if (!draft) throw new AppError(404, 'Import draft not found.');
+  await assertInventorySpreadsheetImportEnabled(db, identity.tenantId, draft.mode);
   return renderDraft(db, identity, draft);
 }
 
@@ -366,6 +369,7 @@ export async function saveCatalogueDraft(identity: Identity, requestedMode: unkn
   const mode = draftMode.parse(requestedMode);
   const id = 'PIM-' + createHash('sha256').update(JSON.stringify([identity.tenantId, mode])).update(new Uint8Array(bytes)).digest('hex');
   const db = await database();
+  await assertInventorySpreadsheetImportEnabled(db, identity.tenantId, mode);
   const filter = draftFilter(identity, id);
   const existing = await drafts(db).findOne(filter);
   if (existing) return renderDraft(db, identity, existing);
@@ -408,6 +412,7 @@ export async function editCatalogueDraft(identity: Identity, id: string, payload
   const filter = draftFilter(identity, id);
   const draft = await drafts(db).findOne(filter);
   if (!draft) throw new AppError(404, 'Import draft not found.');
+  await assertInventorySpreadsheetImportEnabled(db, identity.tenantId, draft.mode);
   checkVersion(draft, input.updatedAt);
   const byNumber = new Map(input.rows.map(row => [row.rowNumber, row.values]));
   const rows = draft.rows.map(row => {
@@ -441,6 +446,7 @@ export async function applyCatalogueDraft(identity: Identity, id: string, payloa
   const filter = draftFilter(identity, id);
   const before = await drafts(db).findOne(filter);
   if (!before) throw new AppError(404, 'Import draft not found.');
+  await assertInventorySpreadsheetImportEnabled(db, identity.tenantId, before.mode);
   const rowList = new Map(before.rows.map(row => [row.rowNumber, row]));
   if (input.rowNumbers.some(number => !rowList.has(number))) throw new AppError(400, 'Some selected rows do not exist.');
   if (input.rowNumbers.every(number => rowList.get(number)?.appliedProductId)) {
@@ -455,6 +461,7 @@ export async function applyCatalogueDraft(identity: Identity, id: string, payloa
         const committed = await session.withTransaction(async () => {
           const draft = await drafts(db).findOne(filter, {session});
           if (!draft) throw new AppError(404, 'Import draft not found.');
+          await assertInventorySpreadsheetImportEnabled(db, identity.tenantId, draft.mode, session);
           if (draft.revision !== expectedRevision) throw new AppError(409, 'The import draft changed during apply. Open it again to continue.');
           const index = draft.rows.findIndex(row => row.rowNumber === rowNumber);
           const row = draft.rows[index];
@@ -505,6 +512,7 @@ export async function applyCatalogueDraft(identity: Identity, id: string, payloa
 
 export async function createCatalogueWorkbook(identity: Identity, requestedMode: unknown, query: ProductQuery) {
   const mode = draftMode.parse(requestedMode);
+  if (mode === 'add') await assertInventorySpreadsheetImportEnabled(await database(), identity.tenantId, mode);
   const workbook = new Workbook();
   const instructions = workbook.addWorksheet('Instructions');
   instructions.addRows([

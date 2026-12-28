@@ -1,3 +1,4 @@
+import {timeOperation} from './request-timing';
 import 'server-only';
 import {MongoClient} from 'mongodb';
 import dns from 'node:dns';
@@ -32,7 +33,7 @@ const globalDb = globalThis as typeof globalThis & {
   itechRuntimeIndexCheck?: Promise<void>;
 };
 
-const REQUIRED_INDEX_MANIFEST_VERSION = 4;
+const REQUIRED_INDEX_MANIFEST_VERSION = 8;
 
 function isDnsDiscoveryError(err: any): boolean {
   if (!err) return false;
@@ -104,7 +105,7 @@ export async function mongo() {
 }
 
 export async function database() {
-  return (await mongo()).db(process.env.MONGODB_DB || 'itech_dev');
+  return timeOperation('db_connect', async () => (await mongo()).db(process.env.MONGODB_DB || 'itech_dev'));
 }
 
 export function assertWriteIntegrity() {
@@ -304,6 +305,7 @@ export async function ensureIndexes() {
         safeCreateIndex(db.collection('templateRevisions'), {tenantId: 1, templateId: 1, revision: 1}, {unique: true}),
 
         safeCreateIndex(db.collection('auditHistory'), {tenantId: 1, timestamp: -1}),
+        safeCreateIndex(db.collection('auditHistory'), {tenantId: 1, timestamp: -1, _id: -1}),
         safeCreateIndex(db.collection('auditHistory'), {tenantId: 1, entityType: 1, entityId: 1}),
 
         // Phase 3: Purchases, stock receipts, and supplier settlement
@@ -367,6 +369,7 @@ export async function ensureIndexes() {
         // Phase 4: Quotations, invoices, customer receipts/advances/allocations, warranties, reservations
         safeCreateIndex(db.collection('quotations'), {tenantId: 1, quotationNumber: 1}, {unique: true}),
         safeCreateIndex(db.collection('quotations'), {tenantId: 1, status: 1, createdAt: -1}),
+        safeCreateIndex(db.collection('quotations'), {tenantId: 1, quotationDate: -1, createdAt: -1, _id: -1}),
         safeCreateIndex(db.collection('quotations'), {tenantId: 1, customerId: 1, status: 1, createdAt: -1}),
 
         safeCreateIndex(db.collection('invoices'), {tenantId: 1, invoiceNumber: 1}, {
@@ -374,6 +377,7 @@ export async function ensureIndexes() {
           partialFilterExpression: {status: 'Issued', invoiceNumber: {$type: 'string', $gt: ''}},
         }),
         safeCreateIndex(db.collection('invoices'), {tenantId: 1, status: 1, invoiceDate: -1}),
+        safeCreateIndex(db.collection('invoices'), {tenantId: 1, invoiceDate: -1, createdAt: -1, _id: -1}),
         safeCreateIndex(db.collection('invoices'), {tenantId: 1, customerId: 1, status: 1, invoiceDate: -1}),
         safeCreateIndex(db.collection('invoices'), {tenantId: 1, duePaise: 1, status: 1}),
         safeCreateIndex(db.collection('invoices'), {tenantId: 1, paymentStatus: 1, invoiceDate: -1, _id: -1}),
@@ -386,6 +390,8 @@ export async function ensureIndexes() {
         safeCreateIndex(db.collection('dailyClosings'), {tenantId: 1, date: -1}),
         safeCreateIndex(db.collection('dailyClosingDrafts'), {tenantId: 1, date: 1}, {unique: true}),
         safeCreateIndex(db.collection('manualProfitAdjustments'), {tenantId: 1, date: 1}),
+        safeCreateIndex(db.collection('invoiceAdjustments'), {tenantId: 1, invoiceId: 1, createdAt: -1}),
+        safeCreateIndex(db.collection('invoiceAdjustments'), {tenantId: 1, date: 1}),
         safeCreateIndex(db.collection('businessHolidays'), {tenantId: 1, date: 1}, {unique: true}),
 
         safeCreateIndex(db.collection('customerReceipts'), {tenantId: 1, receiptNumber: 1}, {unique: true}),

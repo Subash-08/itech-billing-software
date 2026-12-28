@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const params = Object.fromEntries(url.searchParams);
     if (!params.search && params.q) params.search = params.q;
-    return listQuotations(db, identity, params);
+    return listQuotations(db, identity, params, url.searchParams.get('view') === 'list');
   });
 }
 

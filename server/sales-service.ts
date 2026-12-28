@@ -1,3 +1,11 @@
+import {isNonGstTemplate} from '@/lib/extensions';
+import {invoiceSeriesFor, isNonGstInvoice} from '@/lib/invoice-numbering';
+
+import {invoicePaymentStatus} from '@/lib/invoice-liability';
+import {canReuseCancelledNumber} from '@/lib/reused-invoice-number';
+import {isLinkedQuotationReplacement} from '@/lib/invoice-cancellation-policy';
+import {newDocumentRoundingPolicy, type DocumentRoundingPolicy} from '../lib/document-rounding';
+import {getPublicInvoiceAdjustments} from './invoice-adjustment-data';
 import 'server-only';
 import {allocateDiscountPaise} from '@/lib/gst';
 import {Db, ClientSession} from 'mongodb';
@@ -178,6 +186,7 @@ export type QuotationDocument = {
   invoiceDiscountPaise?: number;
   invoiceDiscountBps?: number;
   discountLabel?: string;
+  roundingPolicy?: DocumentRoundingPolicy;
   roundOffPaise: number;
   totalPaise: number;
   convertedToInvoiceId?: string | null;
@@ -194,6 +203,9 @@ export type InvoiceDocument = {
   version: number;
   status: InvoiceStatus;
   invoiceNumber?: string;
+  archivedInvoiceNumber?: string;
+  numberReuse?: {number: string; attestedBy: string; attestedAt: Date} | null;
+  replacesInvoiceId?: string;
   financialYear?: string;
   invoiceDate: string;
   dueDate?: string | null;
@@ -230,9 +242,11 @@ export type InvoiceDocument = {
   invoiceDiscountPaise?: number;
   invoiceDiscountBps?: number;
   discountLabel?: string;
+  roundingPolicy?: DocumentRoundingPolicy;
   roundOffPaise: number;
   totalPaise: number;
   originalTotalPaise: number;
+  manualProfitPaise?: number | null;
   allocatedReceiptPaise: number;
   allocatedCreditPaise: number;
   allocatedAdvancePaise?: number;
@@ -447,7 +461,7 @@ async function createQuotationWithinTransaction(db: Db, identity: Identity, inpu
   await assertSupplyTaxTreatment(db, tenantId, input, session);
   const quotationLines = input.lines.map(line => ({...line, directCostPaise: null, directCostConfirmed: false}));
   const lines = await buildSaleLines(db, tenantId, quotationLines, input.inclusive, input.taxMode, session);
-  const totals = calculateSaleDocumentTotals(lines, input.roundOffPaise);
+  const totals = calculateSaleDocumentTotals(lines, input.roundOffPaise, newDocumentRoundingPolicy(input.roundingPolicy, input.roundOffPaise));
   const now = new Date();
   const yearStr = input.quotationDate.slice(0, 4);
   const quotationNumber = await nextTenantSequence(db, tenantId, 'Quotation', yearStr, 'QUO', session);
@@ -507,6 +521,7 @@ export async function convertQuotationToDraft(
       grossPaise: quotation.grossPaise, discountPaise: quotation.discountPaise, taxableBasePaise: quotation.taxableBasePaise,
       taxPaise: quotation.taxPaise, cgstPaise: quotation.cgstPaise, sgstPaise: quotation.sgstPaise, igstPaise: quotation.igstPaise,
       lineTotalPaise: quotation.lineTotalPaise, roundOffPaise: quotation.roundOffPaise, totalPaise: quotation.totalPaise,
+      ...(quotation.roundingPolicy ? {roundingPolicy: quotation.roundingPolicy} : {}),
       originalTotalPaise: 0, allocatedReceiptPaise: 0, allocatedCreditPaise: 0, duePaise: 0,
       createdAt: now, createdBy: identity.userId, updatedAt: now, updatedBy: identity.userId,
     };
@@ -540,7 +555,7 @@ export async function updateQuotation(db: Db, identity: Identity, id: string, ra
     await resolveTemplate(db, tenantId, input.quotation.templateId, input.quotation.templateRevision, session);
     const quotationLines = input.quotation.lines.map(line => ({...line, directCostPaise: null, directCostConfirmed: false}));
     const lines = await buildSaleLines(db, tenantId, quotationLines, input.quotation.inclusive, input.quotation.taxMode, session);
-    const totals = calculateSaleDocumentTotals(lines, input.quotation.roundOffPaise);
+    const totals = calculateSaleDocumentTotals(lines, input.quotation.roundOffPaise, before.roundingPolicy);
     const now = new Date();
     const oldLineIds = new Map(before.lines.map((l: SaleLineDocument) => [l.clientLineKey, l.lineId]));
     const billTo: CustomerAddressSnapshot = {
@@ -651,11 +666,12 @@ export async function reopenQuotation(db: Db, identity: Identity, id: string, ra
 async function prepareInvoiceDraft(db: Db, identity: Identity, input: CreateInvoiceDraftInput, session: ClientSession, priorLines: SaleLineDocument[] = []) {
   const tenantId = identity.tenantId;
   const customer = await resolveCustomer(db, tenantId, input.customerId, session);
-  await resolveTemplate(db, tenantId, input.templateId, input.templateRevision, session);
+  const template = await resolveTemplate(db, tenantId, input.templateId, input.templateRevision, session);
+  if (isNonGstTemplate(template.snapshot) && !isNonGstInvoice(input.lines)) throw new AppError(400, 'Select a GST-capable template when any invoice item is not Non-GST.');
   await assertSupplyTaxTreatment(db, tenantId, input, session);
   const protectedLines = costSafeInputLines(input.lines, identity, priorLines);
   const lines = await buildSaleLines(db, tenantId, protectedLines, input.inclusive, input.taxMode, session, false, input.invoiceDiscountBps, input.invoiceDiscountPaise);
-  const totals = calculateSaleDocumentTotals(lines, input.roundOffPaise);
+  const totals = calculateSaleDocumentTotals(lines, input.roundOffPaise, input.roundingPolicy);
   const now = new Date();
   const invoiceId = uid('INV');
   const billTo: CustomerAddressSnapshot = {
@@ -689,7 +705,7 @@ export async function createInvoiceDraft(db: Db, identity: Identity, raw: Create
   const input = CreateInvoiceDraftSchema.parse(raw);
   if (input.sourceQuotationId) throw new AppError(400, 'Use the quotation conversion endpoint to create a linked draft.');
   return executeIdempotentTransaction(db, identity, input.idempotencyKey, 'invoice.createDraft', undefined, input, async session => {
-    const doc = await prepareInvoiceDraft(db, identity, input, session);
+    const doc = await prepareInvoiceDraft(db, identity, {...input, roundingPolicy: newDocumentRoundingPolicy(input.roundingPolicy, input.roundOffPaise)}, session);
     await col<InvoiceDocument>(db, 'invoices').insertOne(doc, {session});
     await recordAudit(db, {identity, action: 'invoice.createDraft', entityType: 'invoice', entityId: doc._id,
       detail: 'Created draft; no stock or financial posting.'}, session);
@@ -705,7 +721,14 @@ export async function updateInvoiceDraft(db: Db, identity: Identity, id: string,
     if (before.status !== 'Draft' || before.version !== input.expectedVersion) throw new AppError(409, 'Only the current draft version can be edited.');
     if (input.draft.sourceQuotationId && input.draft.sourceQuotationId !== before.sourceQuotationId) throw new AppError(400, 'Quotation links cannot be reassigned.');
     if (before.sourceQuotationId && input.draft.customerId !== before.customerId) throw new AppError(400, 'A converted quotation must retain its customer.');
-    const prepared = await prepareInvoiceDraft(db, identity, {...input.draft, sourceQuotationId: before.sourceQuotationId}, session, before.lines);
+    if (((before as any).relatedInvoiceId || (before as any).replacesInvoiceId) && input.draft.customerId !== before.customerId) {
+      throw new AppError(400, 'A linked replacement or additional sale must retain the original customer. Create a separate sale for another customer.');
+    }
+    const prepared = await prepareInvoiceDraft(db, identity, {...input.draft, sourceQuotationId: before.sourceQuotationId, roundingPolicy: before.roundingPolicy}, session, before.lines);
+    if (before.numberReuse && (before.invoiceKind !== prepared.invoiceKind ||
+        isNonGstInvoice(before.lines) !== isNonGstInvoice(prepared.lines))) {
+      throw new AppError(400, 'A reused invoice number must keep its original sales/service and Non-GST classification. For a different classification, cancel this draft and create a replacement with the next number.');
+    }
     const oldLineIds = new Map(before.lines.map((line: SaleLineDocument) => [line.clientLineKey, line.lineId]));
     const {_id: ignored, ...next} = {...prepared, lines: prepared.lines.map(line => ({...line, lineId: oldLineIds.get(line.clientLineKey) ?? line.lineId})),
       version: before.version + 1, createdAt: before.createdAt, createdBy: before.createdBy};
@@ -740,9 +763,11 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
     const draft = await col<InvoiceDocument>(db, 'invoices').findOne({_id: input.draftId, tenantId}, {session});
     if (!draft) throw new AppError(404, 'Invoice not found.');
     if (draft.status !== 'Draft' || draft.version !== input.expectedVersion) throw new AppError(409, 'Draft state/version changed. Reload before issuing.');
+    if (!Array.isArray(draft.lines) || !draft.lines.length) throw new AppError(400, 'Add at least one item before issuing this draft.');
     await assertSalePostingDay(db, tenantId, draft.invoiceDate, session);
     await resolveCustomer(db, tenantId, draft.customerId, session);
     const template = await resolveTemplate(db, tenantId, draft.templateId, draft.templateRevision, session);
+    if (isNonGstTemplate(template.snapshot) && !isNonGstInvoice(draft.lines)) throw new AppError(400, 'Select a GST-capable template when any invoice item is not Non-GST.');
     const seller = await col(db, 'companySettings').findOne({tenantId}, {session});
     if (!seller?.name) throw new AppError(409, 'Complete company settings before issuing.');
     await assertSupplyTaxTreatment(db, tenantId, draft, session, seller);
@@ -763,22 +788,29 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
         throw new AppError(400, 'Enquiry customer does not match invoice customer.');
       }
     }
+    let eligibleQuotationStatuses = ['Draft', 'Sent', 'Accepted'];
+    if (draft.sourceQuotationId && (draft as any).replacesInvoiceId) {
+      const original = await col(db, 'invoices').findOne({_id: (draft as any).replacesInvoiceId, tenantId}, {session});
+      if (!isLinkedQuotationReplacement(draft, original)) throw new AppError(409, 'Replacement invoice linkage changed. Reconcile the original before issuing.');
+      eligibleQuotationStatuses = [...eligibleQuotationStatuses, 'Converted'];
+    }
     if (draft.sourceQuotationId) {
       const quotation = await col(db, 'quotations').findOne({_id: draft.sourceQuotationId, tenantId,
-        customerId: draft.customerId, convertedToInvoiceId: draft._id, status: {$in: ['Draft', 'Sent', 'Accepted']}}, {session});
+        customerId: draft.customerId, convertedToInvoiceId: draft._id, status: {$in: eligibleQuotationStatuses}}, {session});
       if (!quotation) throw new AppError(409, 'The linked quotation is no longer eligible for this invoice.');
     }
     const parsed = CreateInvoiceDraftSchema.parse({...draft, idempotencyKey: input.idempotencyKey,
       lines: draft.lines.map((l: SaleLineDocument) => ({...l, hsn: l.hsn || l.productSnapshot?.hsn || '', sac: l.sac || ''}))});
     const calculated = await buildSaleLines(db, tenantId, parsed.lines, draft.inclusive, draft.taxMode, session, true, draft.invoiceDiscountBps, draft.invoiceDiscountPaise);
     const lines = calculated.map((line, index) => ({...line, lineId: draft.lines[index].lineId}));
-    const totals = calculateSaleDocumentTotals(lines, draft.roundOffPaise);
+    const totals = calculateSaleDocumentTotals(lines, draft.roundOffPaise, draft.roundingPolicy);
     if (totals.totalPaise !== draft.totalPaise) throw new AppError(409, 'Draft totals are inconsistent. Re-save the draft before issuing.');
     if (!draft.billTo?.name?.trim()) throw new AppError(400, 'Bill-to name is required before issuing an invoice.');
     const now = new Date();
     const usedSerials = new Set<string>();
     let invoiceCostPaise = 0;
     let hasUnknownDirectCost = false;
+    const stockMovements: any[] = [];
     for (const line of lines) {
       if (line.lineType === 'ConsumedPart') {
         const jId = line.serviceJobId || draft.serviceJobId;
@@ -828,8 +860,18 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
       }
       let productLineCostPaise = 0;
       for (const allocation of line.stockAllocations!) {
-        const costLot = await col(db, 'stockLots').findOne({_id: allocation.lotId, tenantId, productId: line.productId}, {session});
-        if (!costLot) throw new AppError(404, 'Stock lot not found while calculating invoice cost.');
+        const lotFilter = {_id: allocation.lotId, tenantId, productId: line.productId};
+        // Atomically reserve the sellable quantity and read the pre-update lot.
+        // All subsequent validation and writes share this transaction, so any
+        // invalid serial, payment or cost rolls back the stock update.
+        const costLot = allocation.reservationId
+          ? await col(db, 'stockLots').findOne(lotFilter, {session})
+          : await col(db, 'stockLots').findOneAndUpdate(
+            {...lotFilter, quantitySellable: {$gte: allocation.quantity}},
+            {$inc: {quantitySellable: -allocation.quantity, quantityRemaining: -allocation.quantity, quantitySold: allocation.quantity, version: 1},
+              $set: {updatedAt: now}},
+            {session, returnDocument: 'before'});
+        if (!costLot) throw new AppError(409, 'Stock lot sellable quantity changed or the lot is unavailable. Reload allocations.');
         const lotQty = costLot.quantityReceived || 0;
         if (lotQty < 1) throw new AppError(409, 'Stock lot has no valid received quantity for cost calculation.');
         const lotCostTotal = Number.isSafeInteger(costLot.costTotalPaise)
@@ -886,28 +928,38 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
             },
           });
         }
-        const updatedLot = await col(db, 'stockLots').updateOne({_id: allocation.lotId, tenantId, productId: line.productId,
-          quantitySellable: {$gte: allocation.quantity}},
-          {$inc: {quantitySellable: -allocation.quantity, quantityRemaining: -allocation.quantity, quantitySold: allocation.quantity, version: 1},
-            $set: {updatedAt: now}}, {session});
-        if (updatedLot.matchedCount !== 1) throw new AppError(409, 'Stock lot sellable quantity changed concurrently. Reload allocations.');
-        await col(db, 'stockMovements').insertOne({_id: uid('STM'), tenantId, productId: line.productId!, lotId: allocation.lotId,
+        stockMovements.push({_id: uid('STM'), tenantId, productId: line.productId!, lotId: allocation.lotId,
           date: draft.invoiceDate, type: 'Sale', qty: -allocation.quantity, onHandDelta: -allocation.quantity,
           sellableDelta: -allocation.quantity, soldDelta: allocation.quantity, reference: draft._id,
-          invoiceId: draft._id, invoiceLineId: line.lineId, createdAt: now, createdBy: identity.userId}, {session});
+          invoiceId: draft._id, invoiceLineId: line.lineId, createdAt: now, createdBy: identity.userId});
       }
       line.costOfGoodsPaise = productLineCostPaise;
       line.calculatedProfitPaise = line.taxableBasePaise - productLineCostPaise;
       invoiceCostPaise += productLineCostPaise;
     }
+    if (stockMovements.length) await col(db, 'stockMovements').insertMany(stockMovements, {session});
     const calculatedProfitPaise = hasUnknownDirectCost
       ? null
       : lines.reduce((sum, line) => sum + (line.calculatedProfitPaise || 0), 0);
     const settlement = await settleInvoiceOnIssue(db, identity, session, {...draft, totalPaise: totals.totalPaise}, input);
     const year = deriveFinancialYear(draft.invoiceDate);
-    const invoiceNumber = await nextTenantSequence(db, tenantId,
-      draft.invoiceKind === 'Service' ? 'ServiceInvoice' : 'Invoice', year,
-      draft.invoiceKind === 'Service' ? 'SRV' : 'INV', session);
+    let invoiceNumber: string;
+    if (draft.numberReuse) {
+      const original = await col(db, 'invoices').findOne({_id: draft.replacesInvoiceId, tenantId}, {session});
+      if (!original || original.replacementInvoiceId !== draft._id || original.customerId !== draft.customerId ||
+          original.invoiceKind !== draft.invoiceKind || isNonGstInvoice(original.issuedSnapshot?.lines || original.lines || []) !== isNonGstInvoice(lines) ||
+          original.invoiceNumber !== draft.numberReuse.number ||
+          !canReuseCancelledNumber(original, year)) throw new AppError(409, 'The original invoice number can no longer be reused. Confirm the original sales/service and Non-GST classification.');
+      const transferred = await col(db, 'invoices').updateOne({_id: original._id, tenantId,
+        version: original.version, replacementInvoiceId: draft._id, invoiceNumber: original.invoiceNumber, isCancelled: true},
+      {$unset: {invoiceNumber: ''}, $set: {archivedInvoiceNumber: original.invoiceNumber, numberReusedByInvoiceId: draft._id,
+        updatedAt: now, updatedBy: identity.userId}, $inc: {version: 1}}, {session});
+      if (transferred.matchedCount !== 1) throw new AppError(409, 'Original invoice number changed. Reload before issuing.');
+      invoiceNumber = draft.numberReuse.number;
+    } else {
+      const series = invoiceSeriesFor(draft.invoiceKind, lines);
+      invoiceNumber = await nextTenantSequence(db, tenantId, series.type, year, series.prefix, session);
+    }
     const sellerSnapshot = Object.fromEntries(['name','phone','email','address','gst','bank','account','ifsc','declaration','logoFileId'].map(key => [key, seller[key] ?? '']));
     const publicIssuedLines = withoutPrivateProfitFields({lines}).lines;
     const issuedSnapshot = {invoiceDiscountPaise: draft.invoiceDiscountPaise, invoiceDiscountBps: draft.invoiceDiscountBps, discountLabel: draft.discountLabel, schemaVersion: 1, invoiceNumber, invoiceDate: draft.invoiceDate, dueDate: draft.dueDate,
@@ -1007,13 +1059,13 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
     if (warrantyDocuments.length) await col(db, 'warranties').insertMany(warrantyDocuments, {session});
     if (draft.sourceQuotationId) {
       const r = await col(db, 'quotations').updateOne({_id: draft.sourceQuotationId, tenantId,
-        convertedToInvoiceId: draft._id, status: {$in: ['Draft', 'Sent', 'Accepted']}},
+        convertedToInvoiceId: draft._id, status: {$in: eligibleQuotationStatuses}},
         {$set: {status: 'Converted', updatedAt: now, updatedBy: identity.userId}, $inc: {version: 1}}, {session});
       if (r.matchedCount !== 1) throw new AppError(409, 'Quotation changed during issue.');
     }
     await recordAudit(db, {identity, action: 'invoice.issue', entityType: 'invoice', entityId: draft._id,
       detail: `Issued ${invoiceNumber}; due ${settlement.duePaise} paise`,
-      after: {invoiceNumber, totalPaise: totals.totalPaise, duePaise: settlement.duePaise,
+      after: {invoiceNumber, reusedFromInvoiceId: draft.numberReuse ? draft.replacesInvoiceId : undefined, totalPaise: totals.totalPaise, duePaise: settlement.duePaise,
         receiptId: settlement.receiptId, advanceUsedPaise: settlement.advanceUsed,
         creditLimitOverride: input.creditLimitOverride, creditLimitOverrideReason: input.creditLimitOverrideReason}}, session);
     return {invoiceId: draft._id, invoiceNumber, totalPaise: totals.totalPaise, duePaise: settlement.duePaise, receiptId: settlement.receiptId};
@@ -1027,6 +1079,11 @@ export function buildSalesFilter(identity: Identity, raw: unknown, kind: 'invoic
   if (params.status && !allowed.includes(params.status)) throw new AppError(400, 'Invalid document status for this list.');
   const filter: Record<string, any> = {tenantId: identity.tenantId};
   if (params.status) filter.status = params.status;
+  if (kind === 'invoices' && params.status === 'Issued') filter.isCancelled = {$ne: true};
+  if (kind === 'invoices' && params.status === 'Cancelled') {
+    delete filter.status;
+    filter.$and = [{$or: [{status: 'Cancelled'}, {status: 'Issued', isCancelled: true}]}];
+  }
   if (params.customerId) filter.customerId = params.customerId;
   if (kind === 'invoices' && params.paymentStatus) filter.paymentStatus = params.paymentStatus;
   if (kind === 'invoices' && params.businessCategory) filter.businessCategory = params.businessCategory;
@@ -1035,45 +1092,98 @@ export function buildSalesFilter(identity: Identity, raw: unknown, kind: 'invoic
     ...(params.dateFrom && {$gte: params.dateFrom}), ...(params.dateTo && {$lte: params.dateTo})};
   if (params.hasDue === 'true') {
     if (kind !== 'invoices' || (params.status && params.status !== 'Issued')) throw new AppError(400, 'Only issued invoices have outstanding dues.');
-    filter.status = 'Issued'; filter.duePaise = {$gt: 0};
+    filter.status = 'Issued'; filter.isCancelled = {$ne: true}; filter.duePaise = {$gt: 0};
   }
   if (params.search) {
     const escaped = params.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     filter.$or = [{[kind === 'invoices' ? 'invoiceNumber' : 'quotationNumber']: {$regex: escaped, $options: 'i'}},
+      ...(kind === 'invoices' ? [{archivedInvoiceNumber: {$regex: escaped, $options: 'i'}}] : []),
       {'customerSnapshot.name': {$regex: escaped, $options: 'i'}},
       {'customerSnapshot.phone': {$regex: escaped, $options: 'i'}}];
   }
   return {filter, page: params.page, limit: params.limit};
 }
 
-async function listSalesDocuments(db: Db, identity: Identity, raw: unknown, kind: 'invoices' | 'quotations') {
+const quotationListProjection = {
+  quotationNumber: 1, quotationDate: 1, validUntil: 1, customerId: 1,
+  'customerSnapshot.name': 1, businessCategory: 1, status: 1, totalPaise: 1, version: 1,
+};
+
+const salesListProjection = {
+  createdAt: 1, invoiceNumber: 1, archivedInvoiceNumber: 1, invoiceDate: 1, dueDate: 1, customerId: 1,
+  'customerSnapshot.name': 1, invoiceKind: 1, businessCategory: 1, status: 1, isCancelled: 1, cancelledAt: 1,
+  totalPaise: 1, originalTotalPaise: 1, adjustmentTotalPaise: 1, creditedReturnPaise: 1, duePaise: 1,
+  allocatedPaidPaise: 1, allocatedReceiptPaise: 1, allocatedAdvancePaise: 1, allocatedCreditPaise: 1,
+  'lines.quantity': 1, 'lines.returnedQuantity': 1,
+};
+
+async function listSalesDocuments(db: Db, identity: Identity, raw: unknown, kind: 'invoices' | 'quotations', listView = false, cursor?: string) {
   const {filter, page, limit} = buildSalesFilter(identity, raw, kind);
-  const [items, total] = await Promise.all([
-    col(db, kind).find(filter).sort({[kind === 'invoices' ? 'invoiceDate' : 'quotationDate']: -1, createdAt: -1, _id: -1}).skip((page - 1) * limit).limit(limit).toArray(),
+  const compact = listView && kind === 'invoices';
+  const pageFilter = {...filter};
+  if (cursor) {
+    let position: {date: string; created: Date; id: string};
+    try {
+      if (!compact || !/^[A-Za-z0-9_-]{1,300}$/.test(cursor)) throw new Error();
+      const [date, timestamp, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+      const created = new Date(timestamp);
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          !Number.isSafeInteger(timestamp) || !Number.isFinite(created.getTime()) ||
+          typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error();
+      position = {date, created, id};
+    } catch {
+      throw new AppError(400, 'Invalid invoice page. Return to page one and try again.');
+    }
+    const {date, created, id} = position;
+    pageFilter.$and = [...(filter.$and || []), {$or: [
+      {invoiceDate: {$lt: date}},
+      {invoiceDate: date, createdAt: {$lt: created}},
+      {invoiceDate: date, createdAt: null},
+      {invoiceDate: date, createdAt: created, _id: {$lt: id}},
+    ]}];
+  }
+  const [pageItems, total] = await Promise.all([
+    col(db, kind).find(pageFilter, listView ? {projection: kind === 'invoices' ? salesListProjection : quotationListProjection} : {})
+      .sort({[kind === 'invoices' ? 'invoiceDate' : 'quotationDate']: -1, createdAt: -1, _id: -1})
+      .skip(cursor ? 0 : (page - 1) * limit).limit(compact ? limit + 1 : limit).toArray(),
     col(db, kind).countDocuments(filter),
   ]);
-  const visibleItems = hasProfitAccess(identity) ? items : items.map(item => withoutPrivateProfitFields(item));
-  return {items: visibleItems, total, page, limit, totalPages: Math.ceil(total / limit)};
+  const items = pageItems.slice(0, limit);
+  const last = items.at(-1);
+  const lastTimestamp = last?.createdAt?.getTime?.();
+  const nextCursor = compact && pageItems.length > limit && Number.isSafeInteger(lastTimestamp) && typeof last?.invoiceDate === 'string'
+    ? Buffer.from(JSON.stringify([last.invoiceDate, lastTimestamp, last._id])).toString('base64url')
+    : null;
+  const publicAdjustments = kind === 'invoices' && !listView ? await getPublicInvoiceAdjustments(db, identity.tenantId, items.map(item => item._id)) : [];
+  const normalizedItems = kind === 'invoices' ? items.map(item => ({...item, paymentStatus: invoicePaymentStatus(item as any),
+    ...(!listView ? {invoiceAdjustments: publicAdjustments.filter(row => row.invoiceId === item._id)} : {})})) : items;
+  const visibleItems = hasProfitAccess(identity) ? normalizedItems : normalizedItems.map(item => withoutPrivateProfitFields(item));
+  return {items: visibleItems, total, page, limit, totalPages: Math.ceil(total / limit), nextCursor};
 }
 
-export const listInvoices = (db: Db, identity: Identity, raw: unknown) => listSalesDocuments(db, identity, raw, 'invoices');
-export const listQuotations = (db: Db, identity: Identity, raw: unknown) => listSalesDocuments(db, identity, raw, 'quotations');
+export const listInvoices = (db: Db, identity: Identity, raw: unknown, listView = false, cursor?: string) => listSalesDocuments(db, identity, raw, 'invoices', listView, cursor);
+export const listQuotations = (db: Db, identity: Identity, raw: unknown, listView = false) => listSalesDocuments(db, identity, raw, 'quotations', listView);
 
 // 7. Get Invoice
-export async function getInvoice(db: Db, identity: Identity, invoiceId: string) {
-  const invoice = await col<InvoiceDocument>(db, 'invoices').findOne({_id: invoiceId, tenantId: identity.tenantId});
-  if (!invoice) throw new AppError(404, 'Invoice not found.');
-  const [receipts, warranties] = await Promise.all([
-    col(db, 'customerReceipts').find({
+export async function getInvoice(db: Db, identity: Identity, invoiceId: string, view: 'full' | 'workspace' | 'invoice' = 'full') {
+  const scope = {tenantId: identity.tenantId, invoiceId};
+  const [invoice, receipts, warranties, invoiceAdjustments] = await Promise.all([
+    col<InvoiceDocument>(db, 'invoices').findOne({_id: invoiceId, tenantId: identity.tenantId}),
+    view === 'invoice' ? Promise.resolve([]) : col(db, 'customerReceipts').find({
       tenantId: identity.tenantId,
       $or: [
         {invoiceId},
         {allocations: {$elemMatch: {targetType: 'Invoice', targetId: invoiceId}}},
       ],
     }).sort({date: -1, createdAt: -1}).limit(50).toArray(),
-    col(db, 'warranties').find({tenantId: identity.tenantId, invoiceId}).sort({createdAt: -1}).limit(50).toArray(),
+    view === 'full'
+      ? col(db, 'warranties').find(scope).sort({createdAt: -1}).limit(50).toArray()
+      : Promise.resolve([]),
+    getPublicInvoiceAdjustments(db, identity.tenantId, [invoiceId]),
   ]);
-  return {invoice: hasProfitAccess(identity) ? invoice : withoutPrivateProfitFields(invoice), receipts, warranties};
+    if (!invoice) throw new AppError(404, 'Invoice not found.');
+    const normalized = {...invoice, invoiceNumber: invoice.invoiceNumber || invoice.archivedInvoiceNumber, paymentStatus: invoicePaymentStatus(invoice as any), invoiceAdjustments};
+    return {invoice: hasProfitAccess(identity) ? normalized : withoutPrivateProfitFields(normalized), receipts, warranties};
 }
 
 // 8. Get Quotation
@@ -1087,7 +1197,8 @@ export async function getQuotation(db: Db, identity: Identity, quotationId: stri
 export async function getSalesSummary(
   db: Db,
   identity: Identity,
-  raw: unknown = {}
+  raw: unknown = {},
+  invoicesOnly = false
 ) {
   const tenantId = identity.tenantId;
   const {filter: matchInvoices} = buildSalesFilter(identity, raw, 'invoices');
@@ -1107,11 +1218,14 @@ export async function getSalesSummary(
             {$count: 'count'},
           ],
           issuedCount: [
-            {$match: {status: 'Issued'}},
+            {$match: {status: 'Issued', isCancelled: {$ne: true}, cancelledAt: null}},
             {$count: 'count'},
           ],
           cancelledCount: [
-            {$match: {status: 'Cancelled'}},
+            {$match: {$or: [
+              {status: 'Cancelled', invoiceNumber: {$type: 'string', $gt: ''}},
+              {status: 'Issued', $or: [{isCancelled: true}, {cancelledAt: {$ne: null}}]},
+            ]}},
             {$count: 'count'},
           ],
           totals: [
@@ -1132,7 +1246,7 @@ export async function getSalesSummary(
         },
       },
     ]).next(),
-    col<QuotationDocument>(db, 'quotations').aggregate([
+    invoicesOnly ? Promise.resolve(null) : col<QuotationDocument>(db, 'quotations').aggregate([
       {$match: matchQuotations},
       {
         $facet: {

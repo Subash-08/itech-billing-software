@@ -1,3 +1,10 @@
+
+import {customerInvoicePrintProjection} from '@/lib/customer-invoice-print';
+
+import {getPublicInvoiceAdjustments} from '@/server/invoice-adjustment-data';
+import {invoiceAdjustmentSummary, invoicePaymentStatus} from '@/lib/invoice-liability';
+import {appendInvoiceAdjustmentPages} from '@/lib/invoice-adjustment-pdf';
+import {stampCancelledInvoice} from '@/lib/invoice-pdf-watermark';
 import {requireIdentity} from '@/server/auth';
 import {database, AppError} from '@/server/db';
 import {col} from '@/server/purchase-service';
@@ -147,6 +154,9 @@ export async function GET(request: Request) {
     };
 
     const zip = new JSZip();
+    const adjustments = await getPublicInvoiceAdjustments(db, identity.tenantId, invoices.map(invoice => invoice._id));
+    const adjustmentsByInvoice = new Map(invoices.map(invoice => [invoice._id, adjustments.filter(row => row.invoiceId === invoice._id)]));
+    zip.file('adjustments.json', JSON.stringify(adjustments, null, 2));
 
     // Export manifest with tenant-safe metadata and membership
     const manifest = {
@@ -162,7 +172,11 @@ export async function GET(request: Request) {
           invoiceDate: s.invoiceDate || i.invoiceDate,
           totalPaise: s.totalPaise || i.totalPaise,
           duePaise: i.duePaise,
-          paymentStatus: i.paymentStatus,
+          paymentStatus: invoicePaymentStatus(i as any),
+          status: i.isCancelled ? 'Cancelled' : i.status,
+          originalTotalPaise: (i as any).originalTotalPaise ?? i.totalPaise,
+          adjustmentTotalPaise: (i as any).adjustmentTotalPaise || 0,
+          effectiveTotalPaise: invoiceAdjustmentSummary(i as any).effectiveTotalPaise,
           customerName: s.customerSnapshot?.name || i.customerSnapshot?.name || 'Customer',
         };
       }),
@@ -170,7 +184,8 @@ export async function GET(request: Request) {
     zip.file('manifest.json', JSON.stringify(manifest, null, 2));
 
     for (const inv of invoices) {
-      const snap = inv.issuedSnapshot || inv;
+      const customerCopy = customerInvoicePrintProjection(inv, adjustmentsByInvoice.get(inv._id) || []);
+      const snap = customerCopy || inv.issuedSnapshot || inv;
       const num = snap.invoiceNumber || inv.invoiceNumber || inv._id;
       const safeNum = String(num).replace(/[^a-zA-Z0-9_-]/g, '_');
       const safeId = inv._id.slice(-6);
@@ -211,7 +226,7 @@ export async function GET(request: Request) {
       let y = 14;
 
       // Title
-      const title = tmpl.title || (snap.taxMode === 'Inter-state' || snap.igstPaise ? 'Tax Invoice' : 'Tax Invoice');
+      const title = (inv.isCancelled ? 'CANCELLED - ' : '') + (tmpl.title || 'Tax Invoice');
       doc.setFontSize(16);
       doc.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
       doc.text(title, width / 2, y, {align: 'center'});
@@ -298,7 +313,7 @@ export async function GET(request: Request) {
       y = (doc as any).lastAutoTable.finalY + 4;
 
       // Table columns & rows
-      const visibleCols = (tmpl.columns || []).filter((c: any) => c.show);
+      const visibleCols = (tmpl.columns || []).filter((c: any) => c.show && !(customerCopy && c.id === 'discount'));
       const lines = snap.lines || inv.lines || [];
       const tableHead = visibleCols.map((c: any) => c.label);
       const tableBody = lines.map((l: any, idx: number) => {
@@ -319,6 +334,8 @@ export async function GET(request: Request) {
               return l.hsn || l.sac || '';
             case 'qty':
               return String(l.quantity ?? 1);
+            case 'per':
+              return l.unit || 'Nos';
             case 'rate':
               return fmtPaise(l.unitRatePaise);
             case 'rateIncl':
@@ -370,14 +387,15 @@ export async function GET(request: Request) {
           summaryRows.push(['SGST', fmtPaise(snap.sgstPaise)]);
         }
       }
+      if (snap.roundOffPaise) summaryRows.push(['Round off', fmtPaise(snap.roundOffPaise)]);
       if (fields.grandTotal !== false) {
-        summaryRows.push(['Total (INR)', fmtPaise(snap.totalPaise || inv.totalPaise)]);
+        summaryRows.push(['Total (INR)', fmtPaise(snap.totalPaise ?? inv.totalPaise)]);
       }
       if (fields.payments !== false) {
-        const grand = snap.totalPaise || inv.totalPaise || 0;
         const due = inv.duePaise ?? 0;
-        const paid = Math.max(0, grand - due);
+        const paid = inv.allocatedReceiptPaise ?? Math.max(0, (inv.allocatedPaidPaise || 0) - (inv.allocatedAdvancePaise || 0));
         summaryRows.push(['Amount Received', fmtPaise(paid)]);
+        if (!customerCopy && inv.adjustmentTotalPaise) summaryRows.push(['Linked adjustments', fmtPaise(inv.adjustmentTotalPaise)]);
         summaryRows.push(['Balance Due', fmtPaise(due)]);
       }
 
@@ -424,6 +442,8 @@ export async function GET(request: Request) {
         doc.text(`Page ${p} of ${pageCount}`, width - 28, doc.internal.pageSize.getHeight() - 8);
       }
 
+      if (inv.isCancelled || inv.status === 'Cancelled') stampCancelledInvoice(doc);
+      if (!customerCopy) await appendInvoiceAdjustmentPages(doc, invoiceAdjustmentSummary(inv as any, adjustmentsByInvoice.get(inv._id) || []));
       const pdfArrayBuffer = doc.output('arraybuffer');
       zip.file(fileName, pdfArrayBuffer);
     }

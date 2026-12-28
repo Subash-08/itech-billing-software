@@ -1,3 +1,4 @@
+import {timeOperation} from '@/server/request-timing';
 import {endpoint, requireIdentity} from '@/server/auth';
 import {database} from '@/server/db';
 import {getSalesSummary} from '@/server/sales-service';
@@ -12,6 +13,6 @@ export async function GET(request: Request) {
 
     const params = Object.fromEntries(url.searchParams);
     if (!params.search && params.q) params.search = params.q;
-    return getSalesSummary(db, identity, params);
+    return timeOperation('read', () => getSalesSummary(db, identity, params, url.searchParams.get('view') === 'invoices'));
   });
 }

@@ -1,3 +1,4 @@
+import {timeOperation} from '@/server/request-timing';
 import {endpoint, requireIdentity, checkOrigin, jsonBody} from '@/server/auth';
 import {database} from '@/server/db';
 import {getClosingDashboard, closeBusinessDay} from '@/server/closing-service';
@@ -13,7 +14,7 @@ export async function GET(
     const db = await database();
     const {date} = await props.params;
 
-    return getClosingDashboard(db, identity, date);
+    return timeOperation('read', () => getClosingDashboard(db, identity, date));
   });
 }
 

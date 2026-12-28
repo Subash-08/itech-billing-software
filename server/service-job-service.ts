@@ -264,9 +264,24 @@ export async function updateServiceJobStatus(
         updateFields.deliveredTo = job.customerSnapshot.name;
       }
 
+      // The status menu is also an estimate decision entry point.
+      const estimateStatus = input.status === 'EstimateApproved' ? 'Approved'
+        : input.status === 'EstimateRejected' ? 'Rejected'
+        : input.status === 'EstimatePending' ? 'Pending' : undefined;
+      const estimateChanged = estimateStatus !== undefined && estimateStatus !== job.estimate?.status;
+      if (estimateChanged) {
+        updateFields['estimate.status'] = estimateStatus;
+      }
       const res = await col(db, 'serviceJobs').updateOne(
         {_id: job._id, tenantId, version: input.expectedVersion},
-        {$set: updateFields, $inc: {version: 1}},
+        {$set: updateFields, $inc: {version: 1},
+          ...(estimateChanged ? {$push: {'estimate.revisionHistory': {
+            revision: (job.estimate?.revisionHistory?.length || 0) + 1,
+            estimatedCostPaise: job.estimate?.estimatedCostPaise ?? 0,
+            notes: input.notes || 'Estimate status updated',
+            status: estimateStatus,
+            createdAt: now, createdBy: identity.userId,
+          } as any}} : {})},
         {session}
       );
 
@@ -460,7 +475,7 @@ export async function issueServicePart(
             quantityConsumed: input.quantity,
             version: 1,
           },
-          $set: {updatedAt: new Date()},
+          $set: {quantityRemaining: lot.quantitySellable - input.quantity, updatedAt: new Date()},
         },
         {session}
       );
@@ -586,6 +601,10 @@ export async function reverseServicePart(
 
       // Check lot and return to appropriate bucket
       const lotField = input.condition === 'Defective' ? 'quantityDefective' : 'quantitySellable';
+      const returnLot = await col(db, 'stockLots').findOne({_id: part.lotId, tenantId}, {session});
+      if (!returnLot || !Number.isSafeInteger(returnLot.quantitySellable) || returnLot.quantitySellable < 0) {
+        throw new AppError(409, 'Stock lot sellable balance needs reconciliation before reversing this part.');
+      }
 
       await col(db, 'stockLots').updateOne(
         {
@@ -599,7 +618,7 @@ export async function reverseServicePart(
             [lotField]: part.quantity,
             version: 1,
           },
-          $set: {updatedAt: new Date()},
+          $set: {quantityRemaining: returnLot.quantitySellable + (input.condition === 'Sellable' ? part.quantity : 0), updatedAt: new Date()},
         },
         {session}
       );

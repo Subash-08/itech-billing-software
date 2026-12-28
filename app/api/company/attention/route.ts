@@ -43,7 +43,7 @@ export async function GET() {
         {projection: {_id: 1, supplierId: 1, purchaseNumber: 1, supplierInvoiceNumber: 1, dueDate: 1, promisedPaymentDate: 1, updatedAt: 1}}
       ).sort({dueDate: 1, _id: 1}).limit(6).toArray(),
       db.collection<any>('invoices').find(
-        {tenantId, status: 'Issued', duePaise: {$gt: 0}, ...deadline},
+        {tenantId, status: 'Issued', isCancelled: {$ne: true}, duePaise: {$gt: 0}, ...deadline},
         {projection: {_id: 1, invoiceNumber: 1, dueDate: 1, promisedPaymentDate: 1, updatedAt: 1}}
       ).sort({dueDate: 1, _id: 1}).limit(6).toArray(),
       db.collection<any>('serviceJobs').find(

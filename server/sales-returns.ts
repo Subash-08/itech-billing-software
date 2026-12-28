@@ -1,4 +1,6 @@
+import {documentLineLiabilityPaise} from '../lib/document-rounding';
 import 'server-only';
+import {manualReturnProfit} from '../lib/return-profit-review';
 import {Db, ClientSession} from 'mongodb';
 import {AppError} from './db';
 import {Identity} from './security';
@@ -62,6 +64,117 @@ export type CustomerReturnDocument = {
   createdBy: string;
 };
 
+async function calculateCustomerReturnCredit(db: Db, tenantId: string, invoice: InvoiceDocument, line: any, input: {quantity: number}, session?: ClientSession) {
+  // Calculate prior returns on this specific line
+  const lineKey = line.lineId;
+  const priorReturns = await col<CustomerReturnDocument>(db, 'customerReturns')
+    .find({tenantId, invoiceId: invoice._id, invoiceLineId: {$in: [line.lineId, line.clientLineKey].filter(Boolean)}}, {session})
+    .toArray();
+
+  const alreadyReturnedQuantity = priorReturns.reduce((sum, r) => sum + r.quantity, 0);
+  if (alreadyReturnedQuantity + input.quantity > line.quantity) {
+    throw new AppError(400, `Return quantity (${input.quantity}) exceeds remaining returnable quantity (${line.quantity - alreadyReturnedQuantity}).`);
+  }
+
+  const alreadyCredited = {
+    taxableBasePaise: priorReturns.reduce((s, r) => s + (r.taxableBasePaise || 0), 0),
+    cgstPaise: priorReturns.reduce((s, r) => s + (r.cgstPaise || 0), 0),
+    sgstPaise: priorReturns.reduce((s, r) => s + (r.sgstPaise || 0), 0),
+    igstPaise: priorReturns.reduce((s, r) => s + (r.igstPaise || 0), 0),
+  };
+
+  // Returns use the corrected entitlement, not the original face value a
+  // second time. Document-wide concessions are unambiguous for one line.
+  // Mixed-line commercial credits need a reviewed allocation policy first.
+  const adjustments = await col(db, 'invoiceAdjustments').find({tenantId, invoiceId: invoice._id}, {session}).toArray();
+  if (adjustments.some(adjustment => !Number.isSafeInteger(adjustment.totalPaise)) ||
+    adjustments.reduce((sum, adjustment) => sum + adjustment.totalPaise, 0) !== ((invoice as any).adjustmentTotalPaise || 0)) {
+    throw new AppError(409, 'Invoice adjustments do not reconcile with its balance. Review correction history before returning stock.');
+  }
+  if (adjustments.some(adjustment => !adjustment.lineId) && invoice.lines.length !== 1) {
+    throw new AppError(409, 'This invoice has a whole-bill adjustment across several items. Reconcile its item-level return values before returning stock.');
+  }
+  const affectedAdjustments = adjustments.filter(adjustment => !adjustment.lineId || adjustment.lineId === line.lineId);
+  const corrected = {
+    taxableBasePaise: line.taxableBasePaise || 0, cgstPaise: line.cgstPaise || 0,
+    sgstPaise: line.sgstPaise || 0, igstPaise: line.igstPaise || 0, totalPaise: line.totalPaise || 0,
+  };
+  for (const adjustment of affectedAdjustments) {
+    for (const key of Object.keys(corrected) as (keyof typeof corrected)[]) corrected[key] += adjustment[key] || 0;
+  }
+  if (Object.values(corrected).some(value => !Number.isSafeInteger(value) || value < 0)) {
+    throw new AppError(409, 'Corrected item value or tax needs reconciliation before a return.');
+  }
+
+  const prorated = prorateSaleReturnComponents({
+    original: corrected,
+    alreadyCredited,
+    originalQuantity: line.quantity,
+    alreadyReturnedQuantity,
+    returnQuantity: input.quantity,
+  });
+
+  const priorReturnedCostPaise = priorReturns.reduce((sum, r) => sum + (r.returnedCostPaise || 0), 0);
+  let returnedCostPaise = Number.isSafeInteger(line.costOfGoodsPaise)
+    ? prorateSaleReturnPaise({
+        originalLineTotalPaise: line.costOfGoodsPaise,
+        originalQuantity: line.quantity,
+        alreadyReturnedQuantity,
+        alreadyCreditedPaise: priorReturnedCostPaise,
+        returnQuantity: input.quantity,
+      })
+    : 0;
+  let profitAdjustmentPaise = Number.isSafeInteger(line.costOfGoodsPaise)
+    ? -(prorated.taxableBasePaise - returnedCostPaise)
+    : null;
+  let refundPaise = prorated.totalPaise;
+  if (invoice.roundOffPaise && affectedAdjustments.length) {
+    throw new AppError(409, 'This corrected item also has invoice rounding. Reconcile the return value before returning stock.');
+  }
+  if (invoice.roundOffPaise && (invoice.invoiceDiscountBps !== undefined || invoice.roundingPolicy === 'NearestRupee') && invoice.lineTotalPaise > 0) {
+    // Distribute the final billed amount across lines, then across partial returns.
+    // Cumulative integer division gives the final unit every remaining paise.
+    const lineIndex = invoice.lines.indexOf(line);
+    const before = invoice.lines.slice(0, lineIndex).reduce((sum: number, item: {totalPaise: number}) => sum + item.totalPaise, 0);
+    refundPaise = prorateSaleReturnPaise({
+      originalLineTotalPaise: documentLineLiabilityPaise(line.totalPaise, before, invoice.lineTotalPaise, invoice.totalPaise),
+      originalQuantity: line.quantity,
+      alreadyReturnedQuantity,
+      alreadyCreditedPaise: priorReturns.reduce((sum, entry) => sum + entry.refundPaise, 0),
+      returnQuantity: input.quantity,
+    });
+  }
+
+  if (invoice.manualProfitPaise != null) {
+    const fullyReturned = invoice.lines.every(item => (item.returnedQuantity || 0) +
+      (item.lineId === line.lineId ? input.quantity : 0) >= item.quantity);
+    const earlierAdjustments = await col(db, 'manualProfitAdjustments').find({tenantId,
+      originalDocumentId: invoice._id}, {session}).toArray();
+    profitAdjustmentPaise = manualReturnProfit(invoice.manualProfitPaise, fullyReturned, earlierAdjustments);
+  }
+  return {lineKey, priorReturns, alreadyReturnedQuantity, prorated, returnedCostPaise, profitAdjustmentPaise, refundPaise};
+}
+
+/** Read-only quote; the POST repeats this calculation inside its transaction. */
+export async function previewCustomerReturn(db: Db, identity: Identity, raw: unknown) {
+  const input = CreateCustomerReturnSchema.pick({invoiceId: true, invoiceLineId: true, quantity: true}).parse(raw);
+  const invoice = await col<InvoiceDocument>(db, 'invoices').findOne({_id: input.invoiceId, tenantId: identity.tenantId, status: 'Issued', isCancelled: {$ne: true}});
+  if (!invoice) throw new AppError(404, 'Issued invoice not found.');
+  const line = invoice.lines.find((row: any) => row.lineId === input.invoiceLineId || row.clientLineKey === input.invoiceLineId);
+  if (!line) throw new AppError(404, 'Invoice line not found.');
+  const quote = await calculateCustomerReturnCredit(db, identity.tenantId, invoice, line, input);
+  const returnedSerials = new Set(quote.priorReturns.flatMap(row => row.serials || []).map(canonicalSerialKey));
+  const allocatedSerials: string[] = line.stockAllocations?.flatMap((row: any) => row.serials || []) || [];
+  const serials = (allocatedSerials.length ? allocatedSerials : line.serials || []).filter((serial: string) => !returnedSerials.has(canonicalSerialKey(serial)));
+  const duePaise = invoice.duePaise || 0;
+  return {invoiceId: invoice._id, invoiceLineId: line.lineId, quantity: input.quantity, invoiceVersion: invoice.version,
+    invoiceNumber: invoice.invoiceNumber, invoiceDuePaise: duePaise, refundPaise: quote.refundPaise,
+    creditToDuePaise: Math.min(quote.refundPaise, duePaise), eligibleSurplusPaise: Math.max(0, quote.refundPaise - duePaise),
+    remainingDuePaise: Math.max(0, duePaise - quote.refundPaise),
+    returnableQuantity: line.quantity - quote.alreadyReturnedQuantity, serials,
+    taxableBasePaise: quote.prorated.taxableBasePaise, taxPaise: quote.prorated.taxPaise};
+}
+
 export async function createCustomerReturn(
   db: Db,
   identity: Identity,
@@ -81,10 +194,11 @@ export async function createCustomerReturn(
       await assertSalePostingDay(db, tenantId, input.date, session);
 
       const invoice = await col<InvoiceDocument>(db, 'invoices').findOne(
-        {_id: input.invoiceId, tenantId, status: 'Issued'},
+        {_id: input.invoiceId, tenantId, status: 'Issued', isCancelled: {$ne: true}},
         {session}
       );
       if (!invoice) throw new AppError(404, 'Issued invoice not found.');
+      if (input.expectedInvoiceVersion !== undefined && input.expectedInvoiceVersion !== invoice.version) throw new AppError(409, 'Invoice changed. Refresh the return preview before confirming.');
 
       // Find the specific line
       const line = (invoice.lines || []).find(
@@ -100,67 +214,10 @@ export async function createCustomerReturn(
       );
       if (!customer) throw new AppError(404, 'Customer not found or archived.');
 
-      // Calculate prior returns on this specific line
-      const lineKey = line.lineId;
-      const priorReturns = await col<CustomerReturnDocument>(db, 'customerReturns')
-        .find({tenantId, invoiceId: invoice._id, invoiceLineId: {$in: [line.lineId, line.clientLineKey].filter(Boolean)}}, {session})
-        .toArray();
-
-      const alreadyReturnedQuantity = priorReturns.reduce((sum, r) => sum + r.quantity, 0);
-      if (alreadyReturnedQuantity + input.quantity > line.quantity) {
-        throw new AppError(400, `Return quantity (${input.quantity}) exceeds remaining returnable quantity (${line.quantity - alreadyReturnedQuantity}).`);
-      }
-
-      const alreadyCredited = {
-        taxableBasePaise: priorReturns.reduce((s, r) => s + (r.taxableBasePaise || 0), 0),
-        cgstPaise: priorReturns.reduce((s, r) => s + (r.cgstPaise || 0), 0),
-        sgstPaise: priorReturns.reduce((s, r) => s + (r.sgstPaise || 0), 0),
-        igstPaise: priorReturns.reduce((s, r) => s + (r.igstPaise || 0), 0),
-      };
-
-      const prorated = prorateSaleReturnComponents({
-        original: {
-          taxableBasePaise: line.taxableBasePaise || 0,
-          cgstPaise: line.cgstPaise || 0,
-          sgstPaise: line.sgstPaise || 0,
-          igstPaise: line.igstPaise || 0,
-          totalPaise: line.totalPaise || 0,
-        },
-        alreadyCredited,
-        originalQuantity: line.quantity,
-        alreadyReturnedQuantity,
-        returnQuantity: input.quantity,
-      });
-
-      const priorReturnedCostPaise = priorReturns.reduce((sum, r) => sum + (r.returnedCostPaise || 0), 0);
-      let returnedCostPaise = Number.isSafeInteger(line.costOfGoodsPaise)
-        ? prorateSaleReturnPaise({
-            originalLineTotalPaise: line.costOfGoodsPaise,
-            originalQuantity: line.quantity,
-            alreadyReturnedQuantity,
-            alreadyCreditedPaise: priorReturnedCostPaise,
-            returnQuantity: input.quantity,
-          })
-        : 0;
-      let profitAdjustmentPaise = Number.isSafeInteger(line.costOfGoodsPaise)
-        ? -(prorated.taxableBasePaise - returnedCostPaise)
-        : null;
-      let refundPaise = prorated.totalPaise;
-      if (invoice.roundOffPaise && invoice.invoiceDiscountBps !== undefined && invoice.lineTotalPaise > 0) {
-        // Distribute the final billed amount across lines, then across partial returns.
-        // Cumulative integer division gives the final unit every remaining paise.
-        const lineIndex = invoice.lines.indexOf(line);
-        const before = invoice.lines.slice(0, lineIndex).reduce((sum: number, item: {totalPaise: number}) => sum + item.totalPaise, 0);
-        const scaled = (amount: number) =>
-          BigInt(amount) * BigInt(invoice.totalPaise) / BigInt(invoice.lineTotalPaise);
-        refundPaise = prorateSaleReturnPaise({
-          originalLineTotalPaise: Number(scaled(before + line.totalPaise) - scaled(before)),
-          originalQuantity: line.quantity,
-          alreadyReturnedQuantity,
-          alreadyCreditedPaise: priorReturns.reduce((sum, entry) => sum + entry.refundPaise, 0),
-          returnQuantity: input.quantity,
-        });
-      }
+      const quote = await calculateCustomerReturnCredit(db, tenantId, invoice, line, input, session);
+      const {lineKey, priorReturns, alreadyReturnedQuantity, prorated, refundPaise} = quote;
+      let returnedCostPaise = quote.returnedCostPaise;
+      let profitAdjustmentPaise = quote.profitAdjustmentPaise;
       const now = new Date();
       const year = input.date.slice(0, 4);
       const returnId = uid('CRN');
@@ -506,6 +563,7 @@ export async function createCustomerReturn(
         throw new AppError(400, 'Service and charge credits must use No stock and no serials.');
       }
 
+      if (invoice.manualProfitPaise != null) profitAdjustmentPaise = quote.profitAdjustmentPaise;
       // Financial Settlement: Unpaid-due-first settlement contract
       const invDue = invoice.duePaise || 0;
       const creditToInvoice = Math.min(refundPaise, invDue);
@@ -707,48 +765,30 @@ export async function createCustomerReturn(
 
       await col<CustomerReturnDocument>(db, 'customerReturns').insertOne(returnRecord, {session});
 
-      // Profit review integration:
-      // Before closing: invalidate affected invoice profit review atomically
-      // After closing: preserve original profit and create a pending linked current-day adjustment review
-      const isOriginalDateClosed = Boolean(
-        await col(db, 'dailyClosings').findOne({tenantId, date: invoice.invoiceDate}, {session})
+      // Keep original profit and post every new return on its actual date.
+      const existingAdj = await col(db, 'manualProfitAdjustments').findOne(
+        {tenantId, triggerType: 'CustomerReturn', triggerReference: returnId},
+        {session}
       );
-
-      if (!isOriginalDateClosed) {
-        await col(db, 'invoices').updateOne(
-          {_id: invoice._id, tenantId},
+      if (!existingAdj) {
+        await col(db, 'manualProfitAdjustments').insertOne(
           {
-            $set: {manualProfitPaise: null, profitInvalidatedReason: `Customer return ${returnNumber}`, updatedAt: now},
-            ...(profitAdjustmentPaise === null ? {} : {$inc: {calculatedProfitPaise: profitAdjustmentPaise, version: 1}}),
-            ...(profitAdjustmentPaise === null ? {$inc: {version: 1}} : {}),
+            _id: uid('MPA'),
+            tenantId,
+            date: input.date,
+            originalDocumentType: 'Invoice',
+            originalDocumentId: invoice._id,
+            originalDocumentNumber: invoice.invoiceNumber || invoice._id,
+            triggerType: 'CustomerReturn',
+            triggerReference: returnId,
+            signedAdjustmentPaise: profitAdjustmentPaise,
+            status: profitAdjustmentPaise === null ? 'Pending' : 'Automatic',
+            reason: `Customer return ${returnNumber} on earlier invoice ${invoice.invoiceNumber || invoice._id}`,
+            createdAt: now,
+            createdBy: identity.userId,
           },
           {session}
         );
-      } else {
-        const existingAdj = await col(db, 'manualProfitAdjustments').findOne(
-          {tenantId, triggerType: 'CustomerReturn', triggerReference: returnId},
-          {session}
-        );
-        if (!existingAdj) {
-          await col(db, 'manualProfitAdjustments').insertOne(
-            {
-              _id: uid('MPA'),
-              tenantId,
-              date: input.date,
-              originalDocumentType: 'Invoice',
-              originalDocumentId: invoice._id,
-              originalDocumentNumber: invoice.invoiceNumber || invoice._id,
-              triggerType: 'CustomerReturn',
-              triggerReference: returnId,
-              signedAdjustmentPaise: profitAdjustmentPaise,
-              status: profitAdjustmentPaise === null ? 'Pending' : 'Automatic',
-              reason: `Customer return ${returnNumber} on closed invoice ${invoice.invoiceNumber || invoice._id}`,
-              createdAt: now,
-              createdBy: identity.userId,
-            },
-            {session}
-          );
-        }
       }
 
       await recordAudit(db, {

@@ -5,6 +5,8 @@ import {createRequire} from 'node:module';
 const require = createRequire(import.meta.url);
 const {calculateSaleLinePaise} = require('../.test-build/sale-line-calculation.js');
 const {calculateGst, allocateDiscountPaise} = require('../.test-build/gst.js');
+const {documentRoundOffPaise, documentLineLiabilityPaise, newDocumentRoundingPolicy} = require('../.test-build/document-rounding.js');
+const {totals} = require('../.test-build/domain.js');
 const {allocateWarrantyReturn, effectiveWarrantyStatus} = require('../.test-build/warranty-coverage.js');
 
 test('invoice preview uses server paise rounding at stacked discount boundaries', () => {
@@ -55,6 +57,44 @@ test('fixed discounts allocate exactly across mixed tax lines and reject excess'
     taxBasisPoints: 1800, discountType: 'Amount', discountValue: 0,
     invoiceLineDiscountPaise: 101,
   }));
+});
+
+test('service and product lines round only the bill total after discount and GST', () => {
+  const bill = {inclusive: false, taxMode: 'Inter-state', lines: [
+    {lineType: 'Service', qty: 1, rate: 100, tax: 18, discount: 0, invoiceLineDiscountPaise: 25},
+    {lineType: 'ConsumedPart', qty: 1, rate: 28.51, tax: 0, discount: 0},
+  ]};
+  const before = totals(bill);
+  const linePaise = Math.round(before.total * 100);
+  assert.equal(linePaise, 14622);
+  const roundOffPaise = documentRoundOffPaise(linePaise, 0, newDocumentRoundingPolicy());
+  assert.equal(roundOffPaise, -22);
+  const after = totals({...bill, roundOff: roundOffPaise / 100});
+  assert.equal(Math.round(after.total * 100), 14600);
+  assert.deepEqual({...after, total: before.total}, before);
+  assert.equal(Math.round(after.igst * 100), 1796);
+});
+
+test('nearest rupee rounds exact half up and keeps a stored manual adjustment', () => {
+  const policy = newDocumentRoundingPolicy();
+  assert.equal(documentRoundOffPaise(12049, 7, policy), -49);
+  assert.equal(documentRoundOffPaise(12050, -5, policy), 50);
+  assert.equal(documentRoundOffPaise(12100, 0, policy), 0);
+  assert.equal(documentRoundOffPaise(12050, -5), -5);
+  assert.equal(documentRoundOffPaise(12050, -5, newDocumentRoundingPolicy(undefined, -5)), -5);
+});
+
+test('returns allocate billed liability including rounding across mixed lines', () => {
+  for (const [lineTotals, billedTotal] of [[[5001, 3050, 901], 9000], [[5001, 3050, 900], 9000], [[4960, 3070, 903], 8900]]) {
+    const lineSubtotal = lineTotals.reduce((sum, value) => sum + value, 0);
+    let preceding = 0;
+    const credits = lineTotals.map(lineTotal => {
+      const credit = documentLineLiabilityPaise(lineTotal, preceding, lineSubtotal, billedTotal);
+      preceding += lineTotal;
+      return credit;
+    });
+    assert.equal(credits.reduce((sum, value) => sum + value, 0), billedTotal);
+  }
 });
 
 test('incomplete form inputs stay renderable without approving invalid amounts', () => {

@@ -1,8 +1,12 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
+import SetupNotice from './setup-notice';
+import {warmPageModule} from './warm-page-module';
 import ProfitAccess from './profit-access';
 import AttentionMenu from './attention-menu';
-import Link from 'next/link';
-import {usePathname, useRouter} from 'next/navigation';
+import Link from '@/components/workspace-navigation';
+import {usePathname, useRouter} from '@/components/workspace-navigation';
 import {useEffect, useRef, useState, Fragment, ReactNode} from 'react';
 import {
   Monitor,
@@ -15,6 +19,7 @@ import {
   Package,
   Truck,
   CalendarClock,
+  History,
   Wallet,
   ArrowLeftRight,
   ShieldCheck,
@@ -31,6 +36,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import {useStore} from './store';
+import {requestDiscardChanges} from './unsaved-changes';
 import {useAppInstall} from './use-app-install';
 import {useBusinessDate} from './use-business-date';
 
@@ -67,6 +73,7 @@ const groups = [
       ['/register', 'Cash & account', Wallet],
       ['/dues', 'Dues & reminders', CalendarClock],
       ['/reports', 'Reports', BarChart3],
+      ['/activity', 'Activity', History],
     ],
   },
   {
@@ -103,7 +110,7 @@ export default function Shell({children}: {children: ReactNode}) {
   const [acknowledgedDate, setAcknowledgedDate] = useState(currentBusinessDate);
   const path = usePathname();
   const router = useRouter();
-  const {state, isLive, isLoading, companySession, refreshMasterData, notify, loginAsLiveCompany} = useStore();
+  const {state, isLive, isLoading, companySession, refreshMasterData, notify, loginAsLiveCompany, resetDemoData} = useStore();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDialogElement>(null);
   const appInstall = useAppInstall();
@@ -161,7 +168,7 @@ export default function Shell({children}: {children: ReactNode}) {
     };
   }, []);
 
-  const userName = isLive ? companySession?.user?.name || 'Company user' : 'Demo user';
+  const userName = isLive ? companySession?.user?.name || 'Company user' : path === '/account' ? 'Signed out' : 'Demo user';
   const userEmail = isLive ? companySession?.user?.email || '' : '';
   const missingCompanyDetails = isLive ? [
     !state.settings.name?.trim() && 'shop name',
@@ -187,7 +194,7 @@ export default function Shell({children}: {children: ReactNode}) {
       }
       setAccountOpen(false);
       await refreshMasterData();
-      notify('Signed out. Demo workspace is now active.');
+      notify('Signed out. Sign in again to open your shop.');
       router.push('/account');
       router.refresh();
     } catch (error) {
@@ -205,7 +212,12 @@ export default function Shell({children}: {children: ReactNode}) {
     : [];
 
   return (
-    <div className="app" onFocusCapture={(event) => {
+    <div className="app" data-section={path.split('/')[1] || 'dashboard'} onPointerOverCapture={event => {
+      const link = (event.target as Element).closest?.('a[href^="/"]');
+      if (link) warmPageModule(link.getAttribute('href') || '');
+    }} onFocusCapture={(event) => {
+      const link = (event.target as Element).closest?.('a[href^="/"]');
+      if (link) warmPageModule(link.getAttribute('href') || '');
       const target = event.target;
       if (target instanceof HTMLInputElement && target.type === 'number' && /^-?0(?:\.0*)?$/.test(target.value)) {
         target.select();
@@ -310,7 +322,7 @@ export default function Shell({children}: {children: ReactNode}) {
                   <button
                     key={c.id}
                     onClick={() => {
-                      router.push('/customers/' + c.id);
+                      requestDiscardChanges(() => router.push('/customers/' + c.id));
                       setQuery('');
                     }}
                   >
@@ -325,7 +337,7 @@ export default function Shell({children}: {children: ReactNode}) {
                   <button
                     key={p.id}
                     onClick={() => {
-                      router.push('/inventory/' + p.id);
+                      requestDiscardChanges(() => router.push('/inventory/' + p.id));
                       setQuery('');
                     }}
                   >
@@ -344,10 +356,10 @@ export default function Shell({children}: {children: ReactNode}) {
             {isLoading ? (
               <span className="session-pill loading">Checking account…</span>
             ) : !isLive ? (
-              <span className="demo-pill">Demo workspace</span>
-            ) : null}
-            <ProfitAccess />
-            {isLive ? <AttentionMenu key={companySession?.user?.email || 'live'} /> : <div className="notification-wrap">
+              <span className="demo-pill">{path === '/account' ? 'Sign in' : 'Demo · Sample data'}</span>
+            ) : <span className="session-pill">Live · {companyName}</span>}
+            {(isLive || path !== '/account') && <ProfitAccess />}
+            {isLive ? <AttentionMenu key={companySession?.user?.email || 'live'} /> : path === '/account' ? null : <div className="notification-wrap">
             <button
               className="icon-btn notification-button"
               aria-label="Notifications"
@@ -375,7 +387,7 @@ export default function Shell({children}: {children: ReactNode}) {
               <div className="avatar">{initials}</div>
               <div>
                 <strong>{userName}</strong>
-                <span>{isLive ? companyName : 'Demo workspace'}</span>
+                <span>{isLive ? companyName : path === '/account' ? 'Sign in to your shop' : 'Demo workspace'}</span>
               </div>
               <ChevronDown size={15} />
             </button>
@@ -385,14 +397,14 @@ export default function Shell({children}: {children: ReactNode}) {
                   <div className="avatar">{initials}</div>
                   <div>
                     <strong>{userName}</strong>
-                    <small>{userEmail || 'Sample data only'}</small>
+                    <small>{userEmail || (path === '/account' ? 'Company sign-in' : 'Sample data only')}</small>
                   </div>
                 </div>
                 <div className={`account-data-status ${isLive ? 'live' : 'demo'}`}>
                   <span className="online-dot" />
                   <div>
-                    <strong>{isLive ? 'Company account' : 'Demo workspace'}</strong>
-                    <small>{isLive ? companyName : 'Changes reset when the page reloads'}</small>
+                    <strong>{isLive ? 'Company account' : path === '/account' ? 'Signed out' : 'Demo workspace'}</strong>
+                    <small>{isLive ? companyName : path === '/account' ? 'Sign in to your company' : 'Sample data saved in this browser'}</small>
                   </div>
                 </div>
                 <Link href="/account" role="menuitem" onClick={() => setAccountOpen(false)}>
@@ -408,7 +420,7 @@ export default function Shell({children}: {children: ReactNode}) {
                   </Link>
                 )}
                 {isLive ? (
-                  <button type="button" role="menuitem" onClick={signOut} disabled={signingOut}>
+                  <button type="button" role="menuitem" onClick={() => requestDiscardChanges(() => void signOut())} disabled={signingOut}>
                     <LogOut size={16} /> {signingOut ? 'Signing out…' : 'Sign out'}
                   </button>
                 ) : (
@@ -422,40 +434,37 @@ export default function Shell({children}: {children: ReactNode}) {
           </div>
         </header>
 
-        <main>
+        <main onClick={event => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+            event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
+          const target = event.target;
+          if (target.closest('a,button,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="link"]') ||
+            window.getSelection()?.type === 'Range') return;
+          const href = target.closest<HTMLTableRowElement>('tr[data-record-href]')?.dataset.recordHref;
+          if (href?.startsWith('/') && !href.startsWith('//')) requestDiscardChanges(() => router.push(href));
+        }}>
           {currentBusinessDate !== acknowledgedDate && (
             <div className="notice" role="status">
               The business date is now {currentBusinessDate}. Review the date on any unfinished bill before saving.
               {' '}<button className="link-button" type="button" onClick={() => setAcknowledgedDate(currentBusinessDate)}>Got it</button>
             </div>
           )}
-          {!isLive && (
+          {!isLive && path !== '/account' && (
             <div className="module-migration-notice preview" role="status" style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem'}}>
               <div>
-                <strong>Demo workspace:</strong> Changes are saved to local browser storage. Connect your live company account to persist directly in the multi-tenant database.
+                <strong>Demo · Sample data.</strong> Practice here without changing your shop records. Changes stay in this browser until you reset the demo.
               </div>
               <button
                 type="button"
                 className="btn"
                 style={{padding: '0.35rem 0.85rem', fontSize: '0.82rem', whiteSpace: 'nowrap'}}
-                onClick={async () => {
-                  const ok = await loginAsLiveCompany();
-                  if (ok) {
-                    window.location.reload();
-                  }
-                }}
+                onClick={() => requestDiscardChanges(() => {
+                  void loginAsLiveCompany().then(ok => {if (ok) window.location.reload();});
+                })}
               >
-                Connect Live Company
+                Go to live shop
               </button>
-            </div>
-          )}
-          {isLive && !isLoading && !companySetupComplete && (
-            <div className="module-migration-notice" role="alert" style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:'1rem',flexWrap:'wrap'}}>
-              <div>
-                <strong>Complete company setup before recording business activity.</strong>
-                <div>Missing: {missingCompanyDetails.join(', ')}. These details are required on invoices and business records.</div>
-              </div>
-              {!path.startsWith('/settings') && <Link className="btn" href="/settings">Open Settings</Link>}
+              <button type="button" className="btn secondary" onClick={() => requestDiscardChanges(() => {if (window.confirm('Reset all demo changes to the original sample data?')) resetDemoData();})}>Reset demo</button>
             </div>
           )}
           {companySetupComplete || setupPageAllowed || isLoading ? (
@@ -464,17 +473,18 @@ export default function Shell({children}: {children: ReactNode}) {
             </Fragment>
           ) : (
             <section className="empty-state" style={{margin:'2rem'}}>
-              <Building2 size={36}/>
-              <h2>Company setup required</h2>
-              <p>Complete Shop details before creating sales, purchases, stock movements, payments, services or daily closings.</p>
-              <Link className="btn" href="/settings">Complete Shop details</Link>
+              <SetupNotice tone="warning" title="Finish setting up your shop"
+                action={<Link className="btn" href="/settings">Complete shop details</Link>}>
+                <p>Save your shop details before recording sales, purchases, stock or payments.</p>
+                <ul className="setup-missing-fields" aria-label="Required shop details">{missingCompanyDetails.map(label => <li key={label}>{label}</li>)}</ul>
+              </SetupNotice>
             </section>
           )}
         </main>
 
         <footer className="app-footer">
           <span>{isLive ? companyName : 'iTech Computers · Salem'}</span>
-          <span>{isLive ? 'Multi-tenant company account' : 'Demo data · Changes reset on refresh'}</span>
+          <span>{isLive ? 'Company account' : path === '/account' ? 'Sign in to your shop or try the demo' : 'Demo · Sample data saved in this browser'}</span>
         </footer>
       </div>
       <nav className="mobile-tabs" aria-label="Mobile navigation">
@@ -516,7 +526,7 @@ export default function Shell({children}: {children: ReactNode}) {
             {!appInstall.installed && <button type="button" className="btn secondary" onClick={() => void appInstall.install()}>
               <Download size={16} /> Install app
             </button>}
-            {isLive ? <button type="button" className="btn secondary" disabled={signingOut} onClick={() => void signOut()}>
+            {isLive ? <button type="button" className="btn secondary" disabled={signingOut} onClick={() => requestDiscardChanges(() => void signOut())}>
               <LogOut size={16} /> {signingOut ? 'Signing out…' : 'Sign out'}
             </button> : <Link href="/account" className="btn secondary" onClick={() => moreRef.current?.close()}>Sign in</Link>}
             {appInstall.help && <p className="install-help" role="status">{appInstall.help}</p>}

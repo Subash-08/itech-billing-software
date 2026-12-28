@@ -1,13 +1,26 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
+import Link from '@/components/workspace-navigation';
 import {useEffect} from 'react';
-import {usePathname, useRouter, useSearchParams} from 'next/navigation';
+import {usePathname, useRouter, useSearchParams} from '@/components/workspace-navigation';
 import {Empty} from './ui';
+import {requestDiscardChanges} from './unsaved-changes';
 import {LoadingSkeleton} from './loading-skeleton';
 
-const loading = () => <LoadingSkeleton label="Opening this module…" />;
+function ModuleLoading() {
+  const path = usePathname();
+  const parts = path.split('/').filter(Boolean);
+  const section = parts[0];
+  const variant = !section ? 'dashboard'
+    : parts[1] === 'new' || parts[2] === 'receive' ? 'form'
+    : section === 'profit' ? 'closing'
+    : section === 'reports' || section === 'register' ? 'report'
+    : ['settings', 'account', 'templates'].includes(section) ? 'settings'
+    : parts[1] ? 'detail' : 'list';
+  return <LoadingSkeleton label="Opening this module…" variant={variant} />;
+}
+const loading = ModuleLoading;
 const Dashboard = dynamic(() => import('./dashboard'), {loading});
 const People = dynamic(() => import('./people'), {loading});
 const Inventory = dynamic(() => import('./inventory'), {loading});
@@ -21,6 +34,7 @@ const Enquiries = dynamic(() => import('./enquiries'), {loading});
 const WarrantyPage = dynamic(() => import('./warranty'), {loading});
 const Returns = dynamic(() => import('./returns'), {loading});
 const Dues = dynamic(() => import('./finance').then((module) => module.Dues), {loading});
+const Activity = dynamic(() => import('./activity'), {loading});
 const Reports = dynamic(() => import('./reports'), {loading});
 const Communication = dynamic(() => import('./communication'), {loading});
 const Settings = dynamic(() => import('./settings'), {loading});
@@ -54,7 +68,7 @@ export default function Workspace() {
               if (!input || typeof input !== 'object' || Object.keys(input).length) {
                 throw new Error('Expected an empty object.');
               }
-              router.push('/sales/new');
+              requestDiscardChanges(() => router.push('/sales/new'));
               return {status: 'navigating', path: '/sales/new'};
             },
           },
@@ -90,6 +104,7 @@ export default function Workspace() {
     case 'profit': return <Daybook key={routeKey}/>;
     case 'dues': return <Dues/>;
     case 'reports': return <Reports/>;
+    case 'activity': return <Activity/>;
     case 'communication': return <Communication/>;
     case 'settings': return <Settings/>;
     default: return <Empty title="Page not found" action={<Link href="/">Go to dashboard</Link>}/>;

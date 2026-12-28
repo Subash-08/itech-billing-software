@@ -1,11 +1,11 @@
 import type { Metadata, Viewport } from 'next';
+import {Suspense} from 'react';
 import './globals.css';
 import './workflows.css';
 import './enhancements.css';
 import './invoice-polish.css';
 import './mobile-app.css';
-import { StoreProvider } from '@/components/store';
-import Shell from '@/components/shell';
+import WorkspaceRoot from '@/components/workspace-root';
 export const metadata: Metadata = {
   title: 'iTech Computers · Store Manager',
   description: 'Billing, inventory and service management for iTech Computers.',
@@ -16,5 +16,5 @@ export const metadata: Metadata = {
   appleWebApp: {capable: true, title: 'iTech'},
 };
 export const viewport: Viewport = {themeColor: '#101827', viewportFit: 'cover'};
-export default function RootLayout({ children }: { children: React.ReactNode }) { return <html lang="en"><body><StoreProvider><Shell>{children}</Shell></StoreProvider></body></html>; }
+export default function RootLayout({ children }: { children: React.ReactNode }) { return <html lang="en"><body><Suspense fallback={null}><WorkspaceRoot>{children}</WorkspaceRoot></Suspense></body></html>; }
 

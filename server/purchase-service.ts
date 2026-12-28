@@ -1,3 +1,4 @@
+import {formatIssuedInvoiceNumber} from '@/lib/invoice-numbering';
 import 'server-only';
 import {planSupplierPayment} from '../lib/supplier-payment-plan';
 import {getSupplierPaymentBills} from './supplier-payment-plan';
@@ -21,6 +22,7 @@ import {
   deriveAdvanceStatus,
   calculateLinePaise,
   calculatePurchaseDocumentTotals,
+  applyPurchaseRounding,
   prorateLineReturnValuation,
   PurchaseDocumentStatus,
   PurchaseBillStatus,
@@ -88,7 +90,7 @@ function escapeRegex(value: string): string {
 export async function nextTenantSequence(
   db: Db,
   tenantId: string,
-  sequenceType: 'Purchase' | 'Receipt' | 'Payment' | 'CreditNote' | 'Return' | 'Refund' | 'Advance' | 'Quotation' | 'Invoice' | 'ServiceInvoice' | 'ServiceJob' | 'Enquiry',
+  sequenceType: 'Purchase' | 'Receipt' | 'Payment' | 'CreditNote' | 'Return' | 'Refund' | 'Advance' | 'Quotation' | 'Invoice' | 'ServiceInvoice' | 'NonGstInvoice' | 'ServiceJob' | 'Enquiry',
   year: string,
   prefix: string,
   session?: ClientSession
@@ -100,6 +102,10 @@ export async function nextTenantSequence(
     {upsert: true, returnDocument: 'after', session}
   );
   const val = res?.currentValue || 1;
+  if (sequenceType === 'Invoice' || sequenceType === 'ServiceInvoice' || sequenceType === 'NonGstInvoice') {
+    try {return formatIssuedInvoiceNumber(prefix, year, val);}
+    catch (error) {throw new AppError(409, error instanceof Error ? error.message : 'Invoice numbering is unavailable.');}
+  }
   return `${prefix}-${year}-${String(val).padStart(4, '0')}`;
 }
 
@@ -412,6 +418,7 @@ export async function createPurchase(db: Db, identity: Identity, input: CreatePu
     }
   }
 
+  const rounding = applyPurchaseRounding(lines);
   const docTotals = calculatePurchaseDocumentTotals(lines);
   if (docTotals.totalPaise > MAX_PURCHASE_TOTAL_PAISE) {
     throw new AppError(400, 'Purchase total exceeds system maximum allowed (₹5 crore).');
@@ -453,12 +460,13 @@ export async function createPurchase(db: Db, identity: Identity, input: CreatePu
 
     docStatus = 'Confirmed';
     bStatus = 'Posted';
-    pStatus = 'Unpaid';
+    pStatus = docTotals.duePaise === 0 ? 'Paid' : 'Unpaid';
     postingDate = todayInKolkata();
   }
 
   const purchaseDoc: PurchaseDocument = {
     _id: purchaseId,
+    ...rounding,
     purchaseNumber,
     tenantId,
     version: 1,
@@ -613,6 +621,7 @@ export async function updatePurchaseDraft(
     }
   }
 
+  const rounding = existing.roundingPolicy === 'NearestRupee' ? applyPurchaseRounding(lines) : {};
   const docTotals = calculatePurchaseDocumentTotals(lines);
   const financialYear = deriveFinancialYear(input.supplierInvoiceDate || input.orderDate);
   const now = new Date();
@@ -642,6 +651,7 @@ export async function updatePurchaseDraft(
         attachmentFileId: input.attachmentFileId,
         lines,
         ...docTotals,
+        ...rounding,
         updatedAt: now,
         updatedBy: identity.userId,
       },
@@ -800,7 +810,7 @@ export async function postPurchaseBill(
         $set: {
           billStatus: 'Posted',
           documentStatus: 'Confirmed',
-          paymentStatus: 'Unpaid',
+          paymentStatus: existing.duePaise === 0 ? 'Paid' : 'Unpaid',
           supplierInvoiceNumber: input.supplierInvoiceNumber,
           supplierInvoiceNumberNormalized: supInvNorm,
           supplierInvoiceDate: input.supplierInvoiceDate,
@@ -2709,7 +2719,7 @@ export async function recordSupplierReturn(
         lineCgstPaise: line.cgstPaise,
         lineSgstPaise: line.sgstPaise,
         lineIgstPaise: line.igstPaise,
-        lineTotalPaise: line.totalPaise,
+        lineTotalPaise: line.totalPaise + (line.liabilityRoundOffPaise || 0),
         unitCostPaise: line.unitCostPaise,
         taxBasisPoints: line.taxBasisPoints,
       });
@@ -2807,7 +2817,7 @@ export async function recordSupplierReturn(
         reason: input.reason,
         condition: input.condition,
         disposition: input.disposition,
-        status: 'PendingCreditAcceptance',
+        status: valSnapshot.totalReturnCreditPaise === 0 ? 'Completed' : 'PendingCreditAcceptance',
         idempotencyKey: input.idempotencyKey,
         createdAt: now,
         createdBy: identity.userId,

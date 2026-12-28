@@ -1,4 +1,6 @@
 'use client';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+
 import {useEffect, useRef, useState} from 'react';
 
 const MAX_BYTES = 5 * 1024 * 1024;
