@@ -7,7 +7,7 @@
     "build": "next build --webpack",
     "start": "next start --hostname 127.0.0.1",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --project tsconfig.test.json && node --test tests/invoice-lifecycle-policy.test.mjs tests/customer-invoice-print.test.mjs tests/invoice-presentation.test.mjs tests/domain.test.mjs tests/pricing-helper.test.mjs tests/supplier-payment-plan.test.mjs tests/financial-calculation-regressions.test.mjs tests/report-filters.test.mjs tests/business-date.test.mjs tests/remediation-regressions.test.mjs",
+    "test": "tsc --project tsconfig.test.json && node --test tests/invoice-tax-selection.test.mjs tests/invoice-number-preview.test.mjs tests/invoice-lifecycle-policy.test.mjs tests/customer-invoice-print.test.mjs tests/invoice-presentation.test.mjs tests/domain.test.mjs tests/pricing-helper.test.mjs tests/supplier-payment-plan.test.mjs tests/financial-calculation-regressions.test.mjs tests/report-filters.test.mjs tests/business-date.test.mjs tests/remediation-regressions.test.mjs",
     "test:phase2": "node tests/phase2-isolation.test.mjs",
     "test:phase3": "node tests/phase3-isolation.test.mjs",
     "test:invoice-corrections:local": "node tests/invoice-corrections.integration.mjs",

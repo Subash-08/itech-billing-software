@@ -1,1 +1,1 @@
-{"compilerOptions":{"target":"ES2022","module":"Node16","moduleResolution":"Node16","outDir":".test-build","rootDir":"lib","strict":true,"skipLibCheck":true,"esModuleInterop":true},"include":["lib/**/*.ts"]}
+{"compilerOptions":{"target":"ES2022","module":"Node16","moduleResolution":"Node16","outDir":".test-build","rootDir":"lib","strict":true,"skipLibCheck":true,"esModuleInterop":true,"paths":{"@/*":["./*"]}},"include":["lib/**/*.ts"]}

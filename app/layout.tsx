@@ -16,5 +16,5 @@ export const metadata: Metadata = {
   appleWebApp: {capable: true, title: 'iTech'},
 };
 export const viewport: Viewport = {themeColor: '#101827', viewportFit: 'cover'};
-export default function RootLayout({ children }: { children: React.ReactNode }) { return <html lang="en"><body><Suspense fallback={null}><WorkspaceRoot>{children}</WorkspaceRoot></Suspense></body></html>; }
+export default function RootLayout({ children }: { children: React.ReactNode }) { return <html lang="en"><body suppressHydrationWarning><Suspense fallback={null}><WorkspaceRoot>{children}</WorkspaceRoot></Suspense></body></html>; }
 
