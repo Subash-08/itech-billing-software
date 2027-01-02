@@ -142,6 +142,7 @@ export default function Daybook() {
   // Live state definitions
   const isClosed = isLive ? liveDashboard?.isClosed : lockedOffline;
   const isHoliday = isLive ? liveDashboard?.status === 'Holiday' : holiday;
+  const profitVisible = isLive ? Boolean(companySession?.profitUnlocked && liveDashboard?.profitUnlocked) : role === 'Owner';
 
   const handleSaveProfits = async () => {
     if (!isLive) {
@@ -209,6 +210,8 @@ export default function Daybook() {
       notify('Drafts are saved in live mode.');
       return;
     }
+    if (isSubmitting || isClosed) return;
+    setIsSubmitting(true);
     try {
       const cashPaise = cashActual !== '' ? Math.round(parseFloat(cashActual) * 100) : undefined;
       const bankPaise = bankActual !== '' ? Math.round(parseFloat(bankActual) * 100) : undefined;
@@ -224,15 +227,17 @@ export default function Daybook() {
         }),
       });
 
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Failed to save draft.');
-      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save draft.');
+      if (data.gateVersion !== undefined) setLiveDashboard((current: any) => current?.date === date
+        ? {...current, gateVersion: data.gateVersion} : current);
 
       markChangesSaved('[data-unsaved-scope="day-counts"]');
       notify('Reconciliation draft saved. Your entered counts are preserved.');
     } catch (err: any) {
       notify(err.message || 'Error saving draft.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -413,11 +418,11 @@ export default function Daybook() {
     }
   };
 
-  if(isLive&&date&&!liveDashboard)return <div className="daily-closing-page"><PageHead title={'Daily Closing · '+date} description="Loading sales, settlement and account balances for this date." actions={<Link className="btn secondary" href="/profit">All days</Link>}/>{loadError?<div className="notice" role="alert">{loadError}<Btn secondary onClick={()=>void fetchDashboard()}>Retry</Btn></div>:<LoadingSkeleton variant="closing" label="Loading daily closing…"/>}</div>;
+  if(isLive&&date&&liveDashboard?.date!==date)return <div className="daily-closing-page"><PageHead title={'Daily Closing · '+date} description="Loading sales, settlement and account balances for this date." actions={<Link className="btn secondary" href="/profit">All days</Link>}/>{loadError?<div className="notice" role="alert">{loadError}<Btn secondary onClick={()=>void fetchDashboard()}>Retry</Btn></div>:<LoadingSkeleton variant="closing" label="Loading daily closing…"/>}</div>;
   return (
     <div className="daily-closing-page">
       <PageHead
-        title={date ? 'Daily Closing · ' + date : 'Daily Closing'}
+        title={date ? (isClosed ? 'Daily closing report · ' : 'Daily Closing · ') + date : 'Daily Closing'}
         description="Review sales, profit, cash and Bank/GPay before finishing the business day."
         actions={
           <>
@@ -443,7 +448,7 @@ export default function Daybook() {
         </div>
       )}
 
-      {missedDaysError && (
+      {!isClosed && missedDaysError && (
         <div
           className="notice"
           style={{
@@ -468,7 +473,7 @@ export default function Daybook() {
         </div>
       )}
 
-      {missedSummary && missedSummary.unclosedCount > 0 && !missedDaysError && (
+      {!isClosed && missedSummary && missedSummary.unclosedCount > 0 && !missedDaysError && (
         <div
           className="notice"
           style={{
@@ -573,7 +578,7 @@ export default function Daybook() {
                             </td>
                             <td>{money(d.expensesPaise / 100)}</td>
                             <td>
-                              {d.tradingProfitPaise !== null && d.tradingProfitPaise !== undefined ? (
+                              {companySession?.profitUnlocked && liveList?.profitUnlocked && d.tradingProfitPaise !== null && d.tradingProfitPaise !== undefined ? (
                                 <>
                                   <span style={{color: '#16a34a', fontWeight: 600}}>
                                     {money(d.tradingProfitPaise / 100)}
@@ -585,7 +590,7 @@ export default function Daybook() {
                                   )}
                                 </>
                               ) : (
-                                <small style={{color: '#94a3b8'}}>Locked (Owner only)</small>
+                                <small style={{color: '#475569'}}>Locked · Unlock profit to view</small>
                               )}
                             </td>
                             <td>
@@ -657,7 +662,7 @@ export default function Daybook() {
         <div className="stack">
           <div className="notice">
             {isClosed
-              ? `Closed · Read-only snapshot. Reconciled closing balances carried forward to next day.`
+              ? `Closed · Read-only report. Saved closing totals are unchanged. Unlock profit in the header to view profit amounts.`
               : `Open Day · Reconcile cash & bank balances, review profit, then finalize daily closing.`}
             {isLive && liveDashboard?.pendingProfitCount !== undefined && !isClosed && (
               <strong> {liveDashboard.pendingProfitCount} profit entries pending.</strong>
@@ -676,7 +681,7 @@ export default function Daybook() {
                 </h2>
                 <p>
                   {isLive
-                    ? `${liveDashboard?.invoices?.length || 0} invoices issued on this date`
+                    ? `${liveDashboard?.summary?.invoiceCount ?? liveDashboard?.invoices?.length ?? 0} invoices issued on this date`
                     : `Invoices issued on this date`}
                 </p>
                 {isLive && Boolean(liveDashboard?.summary?.salesAdjustmentPaise) && <small>
@@ -684,7 +689,7 @@ export default function Daybook() {
                 </small>}
               </div>
             </Card>
-            <Card title="Money Received Today">
+            <Card title="Money received on this date">
               <div className="body-pad">
                 <h2>
                   {money(
@@ -713,13 +718,13 @@ export default function Daybook() {
               <div className="body-pad">
                 <h2>
                   {isLive ? (
-                    liveDashboard?.summary?.tradingProfitPaise !== null &&
+                    profitVisible && liveDashboard?.summary?.tradingProfitPaise !== null &&
                     liveDashboard?.summary?.tradingProfitPaise !== undefined ? (
                       <span style={{color: '#16a34a'}}>
                         {money(liveDashboard.summary.tradingProfitPaise / 100)}
                       </span>
                     ) : (
-                      <span style={{color: '#94a3b8', fontSize: '1.25rem'}}>Locked</span>
+                      <span style={{color: '#475569', fontSize: '1.25rem'}}>Locked</span>
                     )
                   ) : role === 'Owner' ? (
                     money(f.profit)
@@ -735,7 +740,7 @@ export default function Daybook() {
                       : f.expenses
                   )}{' '}
                   · Net Shop Profit:{' '}
-                  {isLive &&
+                  {isLive && profitVisible &&
                   liveDashboard?.summary?.netShopProfitPaise !== null &&
                   liveDashboard?.summary?.netShopProfitPaise !== undefined
                     ? money(liveDashboard.summary.netShopProfitPaise / 100)
@@ -745,8 +750,8 @@ export default function Daybook() {
             </Card>
           </div>
 
-          <Card title="Sales and profit review" unsavedScope="day-profit">
-            <p className="body-pad">Daily sales include corrections posted on this date only. Invoice values, dues and settlement details below show the current position, including later returns or payments.</p>
+          <Card title={isClosed ? 'Sales and profit report' : 'Sales and profit review'} unsavedScope="day-profit">
+            <p className="body-pad">{isClosed ? 'Saved day totals above are fixed at closing. The invoices below were issued on this date; their values, dues and settlement details show the current position, including later returns or payments. This report cannot be edited.' : 'Daily sales include corrections posted on this date only. Invoice values, dues and settlement details below show the current position, including later returns or payments.'}</p>
             <div className="table-wrap">
               <table>
                 <thead>
@@ -755,7 +760,7 @@ export default function Daybook() {
                     <th>Invoice value</th>
                     <th>Current due</th>
                     <th>Payment / settlement</th>
-                    <th>Profit review (₹)</th>
+                    <th>{isClosed ? 'Profit (₹)' : 'Profit review (₹)'}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -781,8 +786,8 @@ export default function Daybook() {
                             {inv.creditPaise > 0 && <small>Credit applied {money(inv.creditPaise / 100)}</small>}
                           </td>
                           <td>
-                            {isClosed || inv.profitReadOnly ? (
-                              <span>{inv.effectiveProfitPaise != null ? money(inv.effectiveProfitPaise / 100) : 'Locked'}</span>
+                            {!profitVisible ? <span>Locked</span> : isClosed || inv.profitReadOnly ? (
+                              <span>{inv.effectiveProfitPaise != null ? money(inv.effectiveProfitPaise / 100) : 'Not recorded'}</span>
                             ) : inv.isProfitPending ? (
                               <input
                                 aria-label={'Profit ' + inv._id}
@@ -822,11 +827,11 @@ export default function Daybook() {
                               <Badge>{adj.isPending ? 'Pending review' : 'Recorded'}</Badge><small>{adj.isPending ? 'Profit review needed' : 'Already included · no new entry needed'}</small>
                             </td>
                             <td>
-                              {isClosed || adj.profitReadOnly ? (
+                              {!profitVisible ? <span>Locked</span> : isClosed || adj.profitReadOnly ? (
                                 <span>
                                   {adj.signedAdjustmentPaise !== null && adj.signedAdjustmentPaise !== undefined
                                     ? money(adj.signedAdjustmentPaise / 100)
-                                    : 'Locked'}
+                                    : 'Not recorded'}
                                 </span>
                               ) : !adj.isPending && (adj.signedAdjustmentPaise === null || adj.signedAdjustmentPaise === undefined) ? (
                                 <span className="muted">Reviewed · unlock profit to view or edit</span>
@@ -868,7 +873,7 @@ export default function Daybook() {
                             <Badge>Paid</Badge>
                           </td>
                           <td>
-                            <input
+                            {isClosed || !profitVisible ? <span>{profitVisible && b.profit != null ? money(b.profit) : 'Locked'}</span> : <input
                               type="number"
                               step="0.01"
                               placeholder="Pending"
@@ -876,15 +881,16 @@ export default function Daybook() {
                               onChange={e =>
                                 setDraftProfits({...draftProfits, [b.id]: e.target.value})
                               }
-                            />
+                            />}
                           </td>
                         </tr>
                       ))}
+                  {isLive && liveDashboard?.invoices?.length === 0 && !liveDashboard?.adjustments?.length && <tr><td colSpan={5}>No sales invoices or profit adjustments on this date.</td></tr>}
                 </tbody>
               </table>
             </div>
 
-            {!isClosed && (
+            {!isClosed && profitVisible && (
               <div className="form-actions">
                 <Btn onClick={handleSaveProfits} disabled={isSubmitting}>
                   Save profit entries
@@ -893,7 +899,7 @@ export default function Daybook() {
             )}
           </Card>
 
-          <Card title="Check cash and Bank/GPay" unsavedScope="day-counts">
+          <Card title={isClosed ? 'Cash and Bank/GPay at closing' : 'Check cash and Bank/GPay'} unsavedScope="day-counts">
             <div className="table-wrap">
               <table>
                 <thead>
@@ -934,7 +940,7 @@ export default function Daybook() {
                       )}
                     </td>
                     <td>
-                      <input
+                      {isClosed ? <strong>{money(Number(cashActual || '0'))}</strong> : <input
                         aria-label="Actual Cash"
                         type="number"
                         min="0"
@@ -943,7 +949,7 @@ export default function Daybook() {
                         value={cashActual}
                         onChange={e => setCashActual(e.target.value)}
                         placeholder="0.00"
-                      />
+                      />}
                     </td>
                     <td
                       style={{
@@ -1003,7 +1009,7 @@ export default function Daybook() {
                       )}
                     </td>
                     <td>
-                      <input
+                      {isClosed ? <strong>{money(Number(bankActual || '0'))}</strong> : <input
                         aria-label="Actual Bank"
                         type="number"
                         min="0"
@@ -1012,7 +1018,7 @@ export default function Daybook() {
                         value={bankActual}
                         onChange={e => setBankActual(e.target.value)}
                         placeholder="0.00"
-                      />
+                      />}
                     </td>
                     <td
                       style={{
@@ -1044,8 +1050,7 @@ export default function Daybook() {
 
             <div className="form-body">
               <p>
-                Count physical cash drawer bills. Verify your Bank / GPay account statement balance. Transfers preserve
-                combined funds without affecting profit.
+                {isClosed ? 'These are the saved, verified closing balances carried forward to the next day.' : 'Count physical cash drawer bills. Verify your Bank / GPay account statement balance. Transfers preserve combined funds without affecting profit.'}
               </p>
 
               {!isClosed && (

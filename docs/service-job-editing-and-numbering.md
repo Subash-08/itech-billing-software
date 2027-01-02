@@ -52,6 +52,10 @@ The confirmed prefix is JOB, not OB. The oldest job starts at 2304:
 
 Next configured job: JOB-26-27-2312. JOB intake numbers and SRV/INV invoice numbers are separate sequences even when numeric portions happen to match.
 
+Latest follow-up: two later intakes still used the legacy calendar-year generator. JOB-MYEH3GJA-1LS (Radhakrishnan) was corrected from JOB-2027-0009 to **JOB-26-27-2312**; JOB-MYEI2DHL-KEO (Namma Office) from JOB-2027-0010 to **JOB-26-27-2313**. The current configured next job is **JOB-26-27-2314**. The first eight jobs remain unchanged. This was a separate atomic, backed-up metadata correction using the existing tested helper, not another financial posting. Backup and verification receipts: `C:/Users/Dell/Documents/ChatGPT/itech/outputs/service-job-late-renumbering-9-10/`.
+
+The database showed the legacy ServiceJob-2027 counter advancing to 10 while the configured prefix counter remained at 2311. Therefore these intakes did not use the updated allocator. Deploy the current source, including server/service-job-numbering.ts and its call in createServiceJob, build and restart the CRM backend before creating further jobs. A browser refresh alone cannot update the server's numbering logic.
+
 All eight changes were committed together. Internal job IDs, status, estimate, device details, invoice links, serial states, stock quantities and financial records were retained. Eight copied number references/cached responses were updated. Invoice numbers were not changed by this migration.
 
 Original records and references are retained in serviceJobNumberCorrections and audit history. Job records also keep old-to-new number history. The detail GET and list search can resolve the old number; internal-ID links remain unchanged. Historical audit text and previously printed labels remain historical; update physical labels as needed.

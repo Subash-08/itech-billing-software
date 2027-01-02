@@ -3,7 +3,7 @@ import {invoiceSettlementPresentation} from '@/lib/invoice-settlement';
 import {effectiveInvoiceTotalPaise, invoicePaymentStatus} from '@/lib/invoice-liability';
 import 'server-only';
 import {Db, ClientSession} from 'mongodb';
-import {AppError} from './db';
+import {AppError, mongo} from './db';
 import {Identity} from './security';
 import {uid} from '../lib/domain';
 import {recordAudit} from './audit';
@@ -413,25 +413,8 @@ async function readClosingDashboard(db: Db, identity: Identity, date: string) {
   ]);
   const gateVersion = gate?.version || 0;
 
-  if (existingClosing) {
-    return {
-      date,
-      isClosed: true,
-      status: existingClosing.status,
-      closing: {
-        ...existingClosing,
-        snapshot: {
-          ...existingClosing.snapshot,
-          tradingProfitPaise: profitUnlocked ? existingClosing.snapshot.tradingProfitPaise : null,
-          netShopProfitPaise: profitUnlocked ? existingClosing.snapshot.netShopProfitPaise : null,
-        },
-      },
-      profitUnlocked,
-      gateVersion,
-    };
-  }
-
-  // Open day: compile live facts
+  // Closed reports also need date-filtered rows. Their headline totals remain
+  // the signed-off snapshot; later settlements must not rewrite those totals.
   const [
     invoices,
     adjustments,
@@ -450,9 +433,9 @@ async function readClosingDashboard(db: Db, identity: Identity, date: string) {
     col(db, 'accountMovements')
       .find({tenantId, date})
       .toArray(),
-    col(db, 'dailyClosingDrafts').findOne({tenantId, date}),
+    existingClosing ? null : col(db, 'dailyClosingDrafts').findOne({tenantId, date}),
     col(db, 'businessHolidays').findOne({tenantId, date}),
-    getStartingBalancesForDate(db, tenantId, date),
+    existingClosing ? {cashPaise: 0, bankPaise: 0} : getStartingBalancesForDate(db, tenantId, date),
     getDatedInvoiceEvents(db, tenantId, date, date),
   ]);
 
@@ -489,7 +472,7 @@ async function readClosingDashboard(db: Db, identity: Identity, date: string) {
       effectiveProfitPaise: profitUnlocked ? (profit ?? null) : null,
       profitCalculationStatus: inv.profitCalculationStatus || (inv.calculatedProfitPaise == null ? 'PendingDirectCost' : 'Automatic'),
       isProfitPending: profit === undefined || profit === null,
-      profitReadOnly: Boolean(inv.isCancelled || inv.cancelledAt ||
+      profitReadOnly: Boolean(existingClosing || inv.isCancelled || inv.cancelledAt ||
         (profit != null && inv.lines?.some((line: any) => line.returnedQuantity > 0))),
     };
   });
@@ -512,7 +495,7 @@ async function readClosingDashboard(db: Db, identity: Identity, date: string) {
       triggerReference: adj.triggerReference,
       signedAdjustmentPaise: profitUnlocked ? (adj.signedAdjustmentPaise ?? null) : null,
       isPending,
-      profitReadOnly: !isPending && adj.status !== 'Reviewed',
+      profitReadOnly: Boolean(existingClosing) || (!isPending && adj.status !== 'Reviewed'),
       reason: adj.reason,
     };
   });
@@ -553,19 +536,25 @@ async function readClosingDashboard(db: Db, identity: Identity, date: string) {
   }
 
   // Preserve negative operating expenses (when reversals exceed expenses) consistently across preview & finalization
-  const expectedClosingCashPaise = startingBalances.cashPaise + (cashInPaise - cashOutPaise);
-  const expectedClosingBankPaise = startingBalances.bankPaise + (bankInPaise - bankOutPaise);
+  const saved = existingClosing?.snapshot;
+  const expectedClosingCashPaise = saved?.cashClosingPaise ?? startingBalances.cashPaise + (cashInPaise - cashOutPaise);
+  const expectedClosingBankPaise = saved?.bankClosingPaise ?? startingBalances.bankPaise + (bankInPaise - bankOutPaise);
+  const openingCashPaise = existingClosing ? expectedClosingCashPaise - (cashInPaise - cashOutPaise) : startingBalances.cashPaise;
+  const openingBankPaise = existingClosing ? expectedClosingBankPaise - (bankInPaise - bankOutPaise) : startingBalances.bankPaise;
 
   const netShopProfitPaise = rawTradingProfitPaise - operatingExpensesPaise;
 
   return {
     date,
-    isClosed: false,
-    status: holidayRecord ? 'ScheduledHoliday' : 'Open',
+    isClosed: Boolean(existingClosing),
+    status: existingClosing?.status || (holidayRecord ? 'ScheduledHoliday' : 'Open'),
+    closing: existingClosing ? {...existingClosing, snapshot: {...existingClosing.snapshot,
+      tradingProfitPaise: profitUnlocked ? existingClosing.snapshot.tradingProfitPaise : null,
+      netShopProfitPaise: profitUnlocked ? existingClosing.snapshot.netShopProfitPaise : null}} : undefined,
     holidayReason: holidayRecord?.reason,
     profitUnlocked,
     gateVersion,
-    pendingProfitCount,
+    pendingProfitCount: existingClosing ? 0 : pendingProfitCount,
     draft: draft
       ? {
           cashCountPaise: draft.cashCountPaise,
@@ -577,34 +566,35 @@ async function readClosingDashboard(db: Db, identity: Identity, date: string) {
     invoices: invoiceEntries,
     adjustments: adjustmentEntries,
     summary: {
-      salesTotalPaise,
+      salesTotalPaise: saved?.salesTotalPaise ?? salesTotalPaise,
+      invoiceCount: saved?.invoiceCount ?? invoices.length,
       originalSalesTotalPaise: invoices.reduce((sum, inv) => sum + (inv.totalPaise || 0), 0),
       salesAdjustmentPaise: invoiceCorrections.reduce((sum, event) => sum + (event.totalPaise || 0), 0),
-      cashReceiptsPaise: cashInPaise,
-      bankReceiptsPaise: bankInPaise,
-      totalMoneyInPaise: cashInPaise + bankInPaise,
-      operatingExpensesPaise,
-      otherReceiptsPaise,
-      tradingProfitPaise: profitUnlocked ? rawTradingProfitPaise : null,
-      netShopProfitPaise: profitUnlocked ? netShopProfitPaise : null,
+      cashReceiptsPaise: saved?.cashReceiptsPaise ?? cashInPaise,
+      bankReceiptsPaise: saved?.bankReceiptsPaise ?? bankInPaise,
+      totalMoneyInPaise: (saved?.cashReceiptsPaise ?? cashInPaise) + (saved?.bankReceiptsPaise ?? bankInPaise),
+      operatingExpensesPaise: saved?.operatingExpensesPaise ?? operatingExpensesPaise,
+      otherReceiptsPaise: saved?.otherReceiptsPaise ?? otherReceiptsPaise,
+      tradingProfitPaise: profitUnlocked ? (saved?.tradingProfitPaise ?? rawTradingProfitPaise) : null,
+      netShopProfitPaise: profitUnlocked ? (saved?.netShopProfitPaise ?? netShopProfitPaise) : null,
     },
     accounts: {
       cash: {
-        openingPaise: startingBalances.cashPaise,
+        openingPaise: openingCashPaise,
         inPaise: cashInPaise,
         outPaise: cashOutPaise,
         netDeltaPaise: cashInPaise - cashOutPaise,
         expectedClosingPaise: expectedClosingCashPaise,
       },
       bank: {
-        openingPaise: startingBalances.bankPaise,
+        openingPaise: openingBankPaise,
         inPaise: bankInPaise,
         outPaise: bankOutPaise,
         netDeltaPaise: bankInPaise - bankOutPaise,
         expectedClosingPaise: expectedClosingBankPaise,
       },
       combined: {
-        openingPaise: startingBalances.cashPaise + startingBalances.bankPaise,
+        openingPaise: openingCashPaise + openingBankPaise,
         expectedClosingPaise: expectedClosingCashPaise + expectedClosingBankPaise,
       },
     },
@@ -680,23 +670,25 @@ export async function saveReconciliationDraft(
   const input = SaveReconciliationDraftSchema.parse(raw);
   const tenantId = identity.tenantId;
 
-  await col(db, 'dailyClosingDrafts').updateOne(
-    {tenantId, date},
-    {
-      $set: {
-        cashCountPaise: input.cashCountPaise,
-        bankCountPaise: input.bankCountPaise,
-        note: input.note || '',
-        holiday: Boolean(input.holiday),
-        updatedAt: new Date(),
-        updatedBy: identity.userId,
-      },
-      $setOnInsert: {createdAt: new Date()},
-    },
-    {upsert: true}
-  );
-
-  return {success: true, date};
+  const client = await mongo();
+  const session = client.startSession();
+  try {
+    return await session.withTransaction(async () => {
+      const gate = await lockBusinessDay(db, session, tenantId, {date});
+      const closed = await col(db, 'dailyClosings').findOne({tenantId, date}, {session, projection: {_id: 1}});
+      if (closed) throw new AppError(400, 'This day is already closed and read-only.');
+      await col(db, 'dailyClosingDrafts').updateOne(
+        {tenantId, date},
+        {$set: {cashCountPaise: input.cashCountPaise, bankCountPaise: input.bankCountPaise,
+          note: input.note || '', holiday: Boolean(input.holiday), updatedAt: new Date(), updatedBy: identity.userId},
+          $setOnInsert: {createdAt: new Date()}},
+        {upsert: true, session}
+      );
+      return {success: true, date, gateVersion: gate.version};
+    });
+  } finally {
+    await session.endSession();
+  }
 }
 
 export async function closeBusinessDay(
