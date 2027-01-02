@@ -1,3 +1,4 @@
+import {wrapDeclaration, type DeclarationRun} from './declaration-format';
 import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
 import {isDemoPath} from './workspace-mode';
 import {isNonGstInvoice} from './invoice-numbering';
@@ -45,7 +46,20 @@ export async function invoicePdfBytes(s:State,b:Bill,templateId?:string){
  if(f.grandTotal)summary.push(['Total',cash(roundedTotal(b))]);if(f.payments&&b.kind!=='Quotation')summary.push(['Received',cash(b.previewPaid??paid(s,b.id))],['Balance due',cash(b.previewPaid!==undefined?Math.max(0,roundedTotal(b)-b.previewPaid):balance(s,b))]);if(summary.length)table(null,summary,{columnStyles:{0:{fontStyle:'bold'},1:{halign:'right'}}});
  if(f.amountWords)table(null,[['Amount in words',amountWords(roundedTotal(b))]]);
  if(f.taxSummary){const groups=new Map<string,{hsn:string;rate:number;base:number;cgst:number;sgst:number;igst:number;treatment?:string}>();b.lines.forEach(l=>{const treatment=l.taxTreatment||'Taxable';const key=treatment+'-'+l.hsn+'-'+l.tax;const v=lineTotal(l,b.inclusive,b.taxMode);const row=groups.get(key)||{hsn:l.hsn,rate:(treatment==='Exempt'||treatment==='NonGST')?0:l.tax,base:0,cgst:0,sgst:0,igst:0,treatment};row.base+=v.base;row.cgst+=v.cgst;row.sgst+=v.sgst;row.igst+=v.igst;groups.set(key,row);});table(inter?['HSN / SAC','Rate','Taxable','IGST']:['HSN / SAC','GST rate','Taxable','CGST','SGST'],[...groups.values()].map(x=>[x.hsn,x.treatment==='Exempt'?'Exempt':x.treatment==='NonGST'?'Non-GST':x.rate+'%',cash(x.base),...(inter?[cash(x.igst)]:[cash(x.cgst),cash(x.sgst)])]));}
- if(f.notes&&b.notes)table(null,[['Notes',b.notes]]);if(f.declaration)table(null,[['Declaration',company.declaration]]);if(f.bank)table(null,[['Bank details',[company.name,company.bank,company.account,company.ifsc].join('\n')]]);if(f.signatures)table(null,[['Customer seal and signature','For '+company.name+'\n\nAuthorised signatory']]);
+ if(f.notes&&b.notes)table(null,[['Notes',b.notes]]);if(f.declaration){
+  const fontSize=t.fontSize*0.75;
+  const setFont=(run:DeclarationRun)=>{doc.setFont('helvetica',run.bold?(run.italic?'bolditalic':'bold'):(run.italic?'italic':'normal'));doc.setFontSize(fontSize);};
+  const usable=width-24;
+  const labelWidth=Math.min(30,usable/4);
+  const lines=wrapDeclaration(text(company.declaration),usable-labelWidth-3,run=>{setFont(run);return doc.getTextWidth(run.text);});
+  const lineHeight=fontSize*1.2/doc.internal.scaleFactor;
+  table(null,[['Declaration','']],{columnStyles:{0:{cellWidth:labelWidth},1:{cellWidth:usable-labelWidth}},styles:{fontSize,cellPadding:1.5,minCellHeight:lines.length*lineHeight+3},didDrawCell:(data:any)=>{
+    if(data.section!=='body'||data.column.index!==1)return;
+    let baseline=data.cell.y+1.5+fontSize/doc.internal.scaleFactor;
+    for(const line of lines){let x=data.cell.x+1.5;for(const run of line){setFont(run);doc.setTextColor(20);doc.text(run.text,x,baseline);x+=doc.getTextWidth(run.text);}baseline+=lineHeight;}
+  }});
+  doc.setFont('helvetica','normal');
+ }if(f.bank)table(null,[['Bank details',[company.name,company.bank,company.account,company.ifsc].join('\n')]]);if(f.signatures)table(null,[['Customer seal and signature','For '+company.name+'\n\nAuthorised signatory']]);
  if(typeof window !== 'undefined' && isDemoPath(window.location.pathname)){
   for(let page=1;page<=doc.getNumberOfPages();page++){doc.setPage(page);doc.setFontSize(12);doc.setTextColor(150);doc.text('DEMO - SAMPLE DATA',12,8);}
  }

@@ -7,13 +7,13 @@ import {recordAudit} from './audit';
 import {lockBusinessDay} from './business-day';
 import {
   col,
-  nextTenantSequence,
   assertPhase3MigrationComplete,
   assertOperationalPostingAllowed,
   executeIdempotentTransaction,
 } from './purchase-service';
 import {canonicalSerialKey, resolveSerialUnit, transitionSerialUnit} from './serial-identity';
 import {todayInKolkata} from './purchase-schema';
+import {allocateServiceJobNumber} from './service-job-numbering';
 import {
   CreateServiceJobInput,
   CreateServiceJobSchema,
@@ -123,8 +123,7 @@ export async function createServiceJob(db: Db, identity: Identity, raw: unknown)
       await assertOperationalPostingAllowed(db, tenantId, todayInKolkata());
       await lockBusinessDay(db, session, tenantId);
 
-      const yearStr = new Date().getFullYear().toString();
-      const jobNumber = await nextTenantSequence(db, tenantId, 'ServiceJob', yearStr, 'JOB', session);
+      const jobNumber = await allocateServiceJobNumber(db, tenantId, session);
       const jobId = uid('JOB');
       const now = new Date();
 
@@ -224,8 +223,20 @@ export async function updateServiceJobStatus(
 
       // Evidence-only edits do not post money or stock. Keep the shared day fence
       // and optimistic job version even when onboarding has not been finalized.
-      const evidenceOnly = input.photos !== undefined && input.status === job.status &&
+      const estimateAmountChanged = input.estimatedCostPaise !== undefined && input.estimatedCostPaise !== job.estimate.estimatedCostPaise;
+      const detailsChanged = estimateAmountChanged ||
+        (input.brand !== undefined && input.brand !== job.device.brand) ||
+        (input.deviceType !== undefined && input.deviceType !== job.device.type) ||
+        (input.model !== undefined && input.model !== job.device.model) ||
+        (input.serialNumber !== undefined && input.serialNumber !== (job.device.serialNumber || '')) ||
+        (input.conditionNotes !== undefined && input.conditionNotes !== (job.device.conditionNotes || '')) ||
+        (input.reportedProblem !== undefined && input.reportedProblem !== job.reportedProblem) ||
+        (input.accessories !== undefined && input.accessories !== (job.device.accessories || ''));
+      const evidenceOnly = input.photos !== undefined && !detailsChanged && input.status === job.status &&
         (input.diagnosticNotes === undefined || input.diagnosticNotes === (job.diagnosticNotes || ''));
+      if (['Delivered', 'Cancelled', 'Unrepaired'].includes(job.status) && !evidenceOnly) {
+        throw new AppError(409, 'This service job is finished. Device details, estimate and status cannot be edited.');
+      }
       if (!evidenceOnly) {
         await assertPhase3MigrationComplete(db, tenantId, session);
         await assertOperationalPostingAllowed(db, tenantId, todayInKolkata());
@@ -251,6 +262,12 @@ export async function updateServiceJobStatus(
 
       if (input.diagnosticNotes !== undefined) updateFields.diagnosticNotes = input.diagnosticNotes;
       if (input.brand !== undefined) updateFields['device.brand'] = input.brand;
+      if (input.deviceType !== undefined) updateFields['device.type'] = input.deviceType;
+      if (input.model !== undefined) updateFields['device.model'] = input.model;
+      if (input.serialNumber !== undefined) updateFields['device.serialNumber'] = input.serialNumber;
+      if (input.conditionNotes !== undefined) updateFields['device.conditionNotes'] = input.conditionNotes;
+      if (input.reportedProblem !== undefined) updateFields.reportedProblem = input.reportedProblem;
+      if (estimateAmountChanged) updateFields['estimate.estimatedCostPaise'] = input.estimatedCostPaise;
       if (input.accessories !== undefined) updateFields['device.accessories'] = input.accessories;
       if (input.photos !== undefined) {
         await assertJobPhotos(db, tenantId, input.photos, session);
@@ -267,8 +284,8 @@ export async function updateServiceJobStatus(
       // The status menu is also an estimate decision entry point.
       const estimateStatus = input.status === 'EstimateApproved' ? 'Approved'
         : input.status === 'EstimateRejected' ? 'Rejected'
-        : input.status === 'EstimatePending' ? 'Pending' : undefined;
-      const estimateChanged = estimateStatus !== undefined && estimateStatus !== job.estimate?.status;
+        : input.status === 'EstimatePending' || estimateAmountChanged ? 'Pending' : undefined;
+      const estimateChanged = estimateAmountChanged || (estimateStatus !== undefined && estimateStatus !== job.estimate?.status);
       if (estimateChanged) {
         updateFields['estimate.status'] = estimateStatus;
       }
@@ -277,7 +294,7 @@ export async function updateServiceJobStatus(
         {$set: updateFields, $inc: {version: 1},
           ...(estimateChanged ? {$push: {'estimate.revisionHistory': {
             revision: (job.estimate?.revisionHistory?.length || 0) + 1,
-            estimatedCostPaise: job.estimate?.estimatedCostPaise ?? 0,
+            estimatedCostPaise: input.estimatedCostPaise ?? job.estimate?.estimatedCostPaise ?? 0,
             notes: input.notes || 'Estimate status updated',
             status: estimateStatus,
             createdAt: now, createdBy: identity.userId,
@@ -297,6 +314,14 @@ export async function updateServiceJobStatus(
           entityType: 'serviceJob',
           entityId: jobId,
           detail: `Updated service job ${job.jobNumber} status from ${job.status} to ${input.status}`,
+          before: {device: job.device, reportedProblem: job.reportedProblem, estimate: job.estimate, status: job.status},
+          after: {device: {...job.device, ...(input.deviceType !== undefined ? {type: input.deviceType} : {}),
+            ...(input.brand !== undefined ? {brand: input.brand} : {}), ...(input.model !== undefined ? {model: input.model} : {}),
+            ...(input.serialNumber !== undefined ? {serialNumber: input.serialNumber} : {}),
+            ...(input.conditionNotes !== undefined ? {conditionNotes: input.conditionNotes} : {}),
+            ...(input.accessories !== undefined ? {accessories: input.accessories} : {})},
+            reportedProblem: input.reportedProblem ?? job.reportedProblem,
+            estimatedCostPaise: input.estimatedCostPaise ?? job.estimate.estimatedCostPaise, status: input.status},
         },
         session
       );
@@ -334,6 +359,10 @@ export async function updateEstimate(
 
       if (job.version !== input.expectedVersion) {
         throw new AppError(409, 'Service job version mismatch. Please reload.');
+      }
+
+      if (['Delivered', 'Cancelled', 'Unrepaired'].includes(job.status)) {
+        throw new AppError(409, 'The estimate cannot be changed after this service job is finished.');
       }
 
       const now = new Date();
@@ -721,6 +750,7 @@ export async function listServiceJobs(db: Db, identity: Identity, rawQuery: unkn
     const rx = {$regex: query.search, $options: 'i'};
     filter.$or = [
       {jobNumber: rx},
+      {'jobNumberHistory.from': rx},
       {'customerSnapshot.name': rx},
       {'customerSnapshot.phone': rx},
       {'device.brand': rx},
@@ -759,7 +789,7 @@ export async function getServiceJob(db: Db, identity: Identity, jobId: string) {
   const tenantId = identity.tenantId;
   const job = await col<ServiceJobDocument>(db, 'serviceJobs').findOne({
     tenantId,
-    $or: [{_id: jobId}, {jobNumber: jobId}],
+    $or: [{_id: jobId}, {jobNumber: jobId}, {'jobNumberHistory.from': jobId}],
   });
   if (!job) throw new AppError(404, 'Service job not found.');
   return job;

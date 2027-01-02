@@ -88,7 +88,7 @@ export async function GET(request: Request) {
           recent: [{$sort: {createdAt: -1, _id: -1}}, {$limit: 5}],
           // Cash-to-bank transfers create one In and one Out movement but do
           // not represent external money received or paid by the business.
-          totals: [{$match: {sourceType: {$nin: ['ManualTransfer', 'ManualTransferReversal']}}}, {$group: {
+          totals: [{$match: {sourceType: {$nin: ['ManualTransfer', 'ManualTransferReversal']}, receiptAccountCorrection: {$ne: true}}}, {$group: {
             _id: null,
             moneyInPaise: {$sum: {$cond: [{$gte: ['$dashboardSignedPaise', 0]}, '$dashboardSignedPaise', 0]}},
             moneyOutPaise: {$sum: {$cond: [{$lt: ['$dashboardSignedPaise', 0]}, {$multiply: ['$dashboardSignedPaise', -1]}, 0]}},

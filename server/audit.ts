@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {Identity, tenantFilter} from './security';
 
 const ALLOWLISTS: Record<string, string[]> = {
+  serviceJob: ['jobNumber', 'device', 'reportedProblem', 'estimate', 'estimatedCostPaise', 'status'],
   companySettings: ['name', 'phone', 'email', 'address', 'gst', 'bank', 'account', 'ifsc', 'declaration', 'logoFileId'],
   customer: ['name', 'phone', 'email', 'address', 'gst', 'type', 'notes', 'details', 'status'],
   supplier: ['name', 'phone', 'email', 'address', 'gst', 'terms', 'status'],
@@ -22,7 +23,7 @@ const ALLOWLISTS: Record<string, string[]> = {
   quotation: ['quotationNumber', 'customerId', 'quotationDate', 'validUntil', 'status', 'totalPaise', 'version', 'notes'],
   invoice: ['invoiceNumber', 'reusedFromInvoiceId', 'customerId', 'invoiceDate', 'status', 'totalPaise', 'duePaise', 'receiptId', 'advanceUsedPaise', 'creditLimitOverride', 'creditLimitOverrideReason', 'notes'],
   stockReservation: ['reservationNumber', 'customerId', 'productId', 'lotId', 'quantity', 'remainingQuantity', 'status', 'expiresAt'],
-  customerReceipt: ['receiptNumber', 'customerId', 'date', 'totalAmountPaise', 'allocatedAmountPaise', 'advanceAmountPaise', 'method', 'reference', 'isReversed'],
+  customerReceipt: ['components', 'receiptNumber', 'customerId', 'date', 'totalAmountPaise', 'allocatedAmountPaise', 'advanceAmountPaise', 'method', 'reference', 'isReversed'],
   customerAllocation: ['sourceType', 'sourceId', 'targetType', 'targetId', 'amountPaise', 'isReversal'],
   customerAdvance: ['advanceNumber', 'customerId', 'sourceType', 'originalAmountPaise', 'remainingAmountPaise', 'status'],
   customerReturn: ['returnNumber', 'customerId', 'invoiceId', 'quantity', 'refundPaise', 'status'],

@@ -529,7 +529,10 @@ async function readClosingDashboard(db: Db, identity: Identity, date: string) {
     const val = signedAccountMovementPaise(m);
     const isCash = m.account === 'Cash';
 
-    if (val > 0) {
+    if (m.receiptAccountCorrection) {
+      if (isCash) cashInPaise += val;
+      else bankInPaise += val;
+    } else if (val > 0) {
       if (isCash) cashInPaise += val;
       else bankInPaise += val;
 
@@ -876,7 +879,10 @@ export async function closeBusinessDay(
 
       for (const m of movements) {
         const val = signedAccountMovementPaise(m);
-        if (m.account === 'Cash') {
+        if (m.receiptAccountCorrection) {
+          if (m.account === 'Cash') cashInPaise += val;
+          else bankInPaise += val;
+        } else if (m.account === 'Cash') {
           if (val > 0) cashInPaise += val;
           else cashOutPaise += Math.abs(val);
         } else {

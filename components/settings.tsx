@@ -4,8 +4,9 @@ import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
 import {requestDiscardChanges, markChangesSaved} from './unsaved-changes';
 import Link from '@/components/workspace-navigation';
 import SetupNotice from './setup-notice';
+import DeclarationText from './declaration-text';
 import InvoiceNumberSettings from './invoice-number-settings';
-import {invoiceSeries, formatIssuedInvoiceNumber, type InvoiceSeries} from '@/lib/invoice-numbering';
+import {invoiceSeries, formatConfiguredInvoiceNumber, type InvoiceSeries} from '@/lib/invoice-numbering';
 import {inventorySpreadsheetImportEnabled} from '@/lib/inventory-import-feature';
 import {useState, useEffect, useCallback} from 'react';
 import {useSearchParams} from '@/components/workspace-navigation';
@@ -101,6 +102,9 @@ export default function Settings() {
   const financialYearStart = todayMonth >= 4 ? todayYear : todayYear - 1;
   const invoiceFinancialYear = `${financialYearStart}-${financialYearStart + 1}`;
   const [openingNumberValues, setOpeningNumberValues] = useState<Record<InvoiceSeries, string> | null>(null);
+  const [openingPrefixes, setOpeningPrefixes] = useState<Record<InvoiceSeries, string> | null>(null);
+  const [openingCurrentPrefixes, setOpeningCurrentPrefixes] = useState<Record<InvoiceSeries, string> | null>(null);
+  const [openingNumberVersions, setOpeningNumberVersions] = useState<Record<InvoiceSeries, number> | null>(null);
   const [openingNumberMinimum, setOpeningNumberMinimum] = useState<Record<InvoiceSeries, number> | null>(null);
   const [openingNumberError, setOpeningNumberError] = useState('');
 
@@ -299,8 +303,8 @@ export default function Settings() {
 
   useEffect(() => {
     setOpeningNumberValues(null);
-    setOpeningNumberMinimum(null);
-  }, [companySession?.tenantId, invoiceFinancialYear]);
+    setOpeningNumberMinimum(null); setOpeningPrefixes(null); setOpeningCurrentPrefixes(null); setOpeningNumberVersions(null);
+  }, [companySession?.tenantId]);
 
   useEffect(() => {
     if (tab !== 'Opening setup' || !isLive || openingStatus?.isFinalized) return;
@@ -313,10 +317,14 @@ export default function Settings() {
       if (!active) return;
       const minimum = Object.fromEntries(json.series.map((series: {type: InvoiceSeries; next: number}) => [series.type, series.next])) as Record<InvoiceSeries, number>;
       setOpeningNumberMinimum(minimum);
+      const prefixes = Object.fromEntries(json.series.map((series: any) => [series.type, series.prefix])) as Record<InvoiceSeries, string>;
+      setOpeningCurrentPrefixes(prefixes);
+      setOpeningPrefixes(previous => previous || prefixes);
+      setOpeningNumberVersions(Object.fromEntries(json.series.map((series: any) => [series.type, series.version])) as Record<InvoiceSeries, number>);
       setOpeningNumberValues(previous => previous || Object.fromEntries(invoiceSeries.map(series => [series.type, String(minimum[series.type])])) as Record<InvoiceSeries, string>);
     }).catch(error => {if (active) setOpeningNumberError(error.message);});
     return () => {active = false;};
-  }, [tab, isLive, openingStatus?.isFinalized, invoiceFinancialYear, companySession?.tenantId]);
+  }, [tab, isLive, openingStatus?.isFinalized, invoiceFinancialYear, companySession?.tenantId, openingReload]);
 
   useEffect(() => {
     let active = true;
@@ -343,8 +351,9 @@ export default function Settings() {
           setCashRupees((draft.openingCashPaise || 0) / 100);
           setBankRupees((draft.openingBankPaise || 0) / 100);
           if (draft.draftVersion !== undefined) setDraftVersion(draft.draftVersion);
-          if (draft.invoiceNumbering?.year === invoiceFinancialYear && draft.invoiceNumbering.next) {
+          if (draft.invoiceNumbering?.next) {
             setOpeningNumberValues(Object.fromEntries(invoiceSeries.map(series => [series.type, String(draft.invoiceNumbering.next[series.type])])) as Record<InvoiceSeries, string>);
+            if (draft.invoiceNumbering.prefixes) setOpeningPrefixes(draft.invoiceNumbering.prefixes);
           }
           if (Array.isArray(draft.draftReceivables)) {
             setDraftReceivables(
@@ -478,7 +487,7 @@ export default function Settings() {
     return {
       expectedDraftVersion: draftVersion,
       cutoffDate,
-      ...(openingNumberValues ? {invoiceNumbering: {year: invoiceFinancialYear,
+      ...(openingNumberValues ? {invoiceNumbering: {year: invoiceFinancialYear, prefixes: openingPrefixes, versions: openingNumberVersions,
         next: Object.fromEntries(invoiceSeries.map(series => [series.type, Number(openingNumberValues[series.type])]))}} : {}),
       openingCashPaise: Math.round(totalCash * 100),
       openingBankPaise: Math.round(totalBank * 100),
@@ -523,15 +532,16 @@ export default function Settings() {
 
   function validateOpeningNumbers() {
     if (openingLoading || openingLoadError) {notify('Refresh draft and wait for the saved opening setup to load before saving.'); return false;}
-    if (!openingNumberValues || !openingNumberMinimum) {
+    if (!openingNumberValues || !openingNumberMinimum || !openingPrefixes || !openingCurrentPrefixes || !openingNumberVersions) {
       notify('Wait for invoice numbering to load, or reopen Opening Setup to retry.'); return false;
     }
     for (const series of invoiceSeries) {
       const next = Number(openingNumberValues[series.type]);
-      if (!Number.isSafeInteger(next) || next < openingNumberMinimum[series.type]) {
-        notify(`${series.label}: enter a whole number of at least ${openingNumberMinimum[series.type]}.`); return false;
+      const minimum = openingPrefixes[series.type].trim().toUpperCase() === openingCurrentPrefixes[series.type] ? openingNumberMinimum[series.type] : 1;
+      if (!Number.isSafeInteger(next) || next < minimum) {
+        notify(`${series.label}: enter a whole number of at least ${minimum}.`); return false;
       }
-      try {formatIssuedInvoiceNumber(series.prefix, invoiceFinancialYear, next);}
+      try {formatConfiguredInvoiceNumber(openingPrefixes?.[series.type] || '', next);}
       catch (error) {notify((error as Error).message); return false;}
     }
     return true;
@@ -635,7 +645,7 @@ export default function Settings() {
               if (tab === 'Data & retention') {
                 setShowCustomForm(false); setCustomCloudName(''); setCustomApiKey(''); setCustomApiSecret(''); setStorageAccountPassword('');
               }
-              if (tab === 'Opening setup') {setOpeningNumberValues(null); setOpeningNumberMinimum(null);}
+              if (tab === 'Opening setup') {setOpeningNumberValues(null); setOpeningNumberMinimum(null); setOpeningPrefixes(null); setOpeningCurrentPrefixes(null); setOpeningNumberVersions(null);}
               setTab(t);
             });
           }}>
@@ -679,7 +689,9 @@ export default function Settings() {
               ))}
               <div className="full">
                 <Field label="Invoice declaration">
-                  <textarea value={f.declaration} onChange={(e) => set('declaration', e.target.value)} />
+                  <textarea value={f.declaration} maxLength={1000} onChange={(e) => set('declaration', e.target.value)} />
+                  <small>Use **bold**, *italic* or ***bold italic***. Line breaks are preserved.</small>
+                  <div className="body-pad" style={{border: '1px solid var(--border, #d5dce7)', borderRadius: 8, color: '#172033'}}><b>Declaration preview</b><p><DeclarationText value={f.declaration} /></p></div>
                 </Field>
               </div>
               <Field label="Shop logo" hint={isLive ? 'Stored securely in private storage.' : 'Browser preview only.'}>
@@ -728,6 +740,7 @@ export default function Settings() {
                 <div className="actions"><Badge>Draft (Version {draftVersion})</Badge>
                   <Btn secondary disabled={openingLoading || savingDraft || finalizing} onClick={() => requestDiscardChanges(() => {
                     markChangesSaved('[data-unsaved-scope="opening-setup"]');
+                    setOpeningNumberValues(null); setOpeningPrefixes(null); setOpeningNumberVersions(null);
                     setOpeningReload(value => value + 1);
                   }, document.querySelector('[data-unsaved-scope="opening-setup"]'))}>{openingLoading ? 'Loading…' : 'Refresh draft'}</Btn>
                 </div>
@@ -801,19 +814,20 @@ export default function Settings() {
                       <p>Financial year <strong>{invoiceFinancialYear}</strong>. Enter the first number for each series. For a new shop, leave all three at 1. When moving from another billing system, enter the next unused number.</p>
                       {openingNumberError && <p role="alert" className="error">{openingNumberError} Reopen Opening Setup to retry.</p>}
                       {isLive && !openingNumberValues && !openingNumberError && <p role="status">Loading starting numbers…</p>}
-                      {openingNumberValues && openingNumberMinimum && <div className="form-grid">
+                      {openingNumberValues && openingNumberMinimum && openingPrefixes && <div className="form-grid">
                         {invoiceSeries.map(series => {
                           const next = Number(openingNumberValues[series.type]);
                           let preview = 'Enter a valid number';
-                          try {preview = formatIssuedInvoiceNumber(series.prefix, invoiceFinancialYear, next);} catch {}
-                          return <Field key={series.type} label={series.label} hint={`Next available: ${openingNumberMinimum[series.type]}. Preview: ${preview}`}>
-                            <input type="number" min={openingNumberMinimum[series.type]} step="1"
-                              value={openingNumberValues[series.type]} disabled={savingDraft || finalizing}
-                              onChange={e => setOpeningNumberValues(previous => previous ? {...previous, [series.type]: e.target.value} : null)} />
-                          </Field>;
+                          try {preview = formatConfiguredInvoiceNumber(openingPrefixes?.[series.type] || '', next);} catch {}
+                          return <div key={series.type} className="stack"><h3>{series.label}</h3>
+                            <Field label="Printed prefix"><input maxLength={11} value={openingPrefixes[series.type]} disabled={savingDraft || finalizing} onChange={e => setOpeningPrefixes(previous => previous ? {...previous, [series.type]: e.target.value} : null)} /></Field>
+                            <Field label="Next sequence number" hint={`Preview: ${preview}`}>
+                              <input type="number" min="1" step="1" value={openingNumberValues[series.type]} disabled={savingDraft || finalizing}
+                                onChange={e => setOpeningNumberValues(previous => previous ? {...previous, [series.type]: e.target.value} : null)} />
+                            </Field></div>;
                         })}
                       </div>}
-                      <small>These values are saved with your opening draft and take effect when you finalize Opening Setup.</small>
+                      <small>Prefixes and numbers are saved with your opening draft and take effect when you finalize. They continue at year-end until you change them manually.</small>
                     </div>
                   </Card>
                 )}

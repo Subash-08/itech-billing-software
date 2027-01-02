@@ -2,7 +2,7 @@
 import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
 
 import {isNonGstInvoice} from '@/lib/invoice-numbering';
-import {applyInvoiceTaxType, composerInvoiceSeries, inferInvoiceTaxType, invoiceTemplateTaxFeedback, type InvoiceTaxType, type ItemTax} from '@/lib/invoice-tax-selection';
+import {categoryInvoiceTaxDefaults, changeInvoicePriceMode, newServiceTaxDefaults, preferredInvoiceTemplate, serviceGstTemplateCompatible, applyInvoiceTaxType, composerInvoiceSeries, inferInvoiceTaxType, invoiceTemplateTaxFeedback, type InvoiceTaxType, type ItemTax} from '@/lib/invoice-tax-selection';
 import InvoiceNumberPreview from './invoice-number-preview';
 import {isNonGstTemplate} from '@/lib/extensions';
 import {markChangesSaved} from './unsaved-changes';
@@ -52,6 +52,7 @@ import SupplyReference from './supply-reference';
 const ProductForm = dynamic(() => import('./inventory').then(m => m.ProductForm), {loading: () => <LoadingSkeleton compact label="Opening product form…" />});
 const SupplierSettlement = dynamic(() => import('./supplier-settlement'));
 const SupplierDeadline = dynamic(() => import('./supplier-deadline'));
+const ReceiptAccountEditor = dynamic(() => import('./receipt-account-editor'));
 const InvoiceCorrections = dynamic(() => import('./invoice-corrections'));
 import { assertOpen, nextDate } from '@/lib/closing';
 import { issueBill, receivePurchase, addPayment } from '@/lib/operations';
@@ -185,7 +186,7 @@ export function DocumentComposer({
       }));
     }
     if (job) {
-      return [
+      return newServiceTaxDefaults([
         {
           ...blankLine(),
           name: job.work || job.problem,
@@ -199,11 +200,11 @@ export function DocumentComposer({
           const p = state.products.find((p) => p.id === part.productId)!;
           return { ...blankLine(), productId: p.id, name: p.name, description: p.description || '', qty: part.qty, rate: p.price, tax: p.tax, hsn: p.hsn };
         }),
-      ];
+      ]);
     }
     return [];
   });
-  const [billTaxType, setBillTaxType] = useState<InvoiceTaxType>(() => inferInvoiceTaxType(originalLines));
+  const [billTaxType, setBillTaxType] = useState<InvoiceTaxType>(() => initialService && !source && !isEditMode && !params.get('from') && !convertedFromQuotationId ? originalLines.length ? inferInvoiceTaxType(originalLines) : 'NonGST' : inferInvoiceTaxType(originalLines));
   const taxTypeChosenByUser = useRef(false);
   const taxBeforeNonGst = useRef(new Map<string, ItemTax>());
   const hasBillTaxSelector = !purchase && !quotation;
@@ -246,7 +247,7 @@ export function DocumentComposer({
   const [placeOfSupply, setPlaceOfSupply] = useState(
     existing?.placeOfSupply || source?.placeOfSupply || state.settings.state || ''
   );
-  const [inclusive, setInclusive] = useState(existing?.inclusive ?? source?.inclusive ?? true);
+  const [inclusive, setInclusive] = useState(existing?.inclusive ?? source?.inclusive ?? (initialService ? false : true));
   const invoiceDiscountBps = !purchase && !quotation && invoiceDiscountMode === 'Percentage' ? Math.round(invoiceDiscount * 100) : 0;
   const invoiceDiscountPaise = !purchase && !quotation && invoiceDiscountMode === 'Amount' ? Math.round(invoiceDiscount * 100) : 0;
   let discountShares: number[] = [];
@@ -325,13 +326,7 @@ export function DocumentComposer({
 
   const changePriceEntryMode = (nextInclusive: boolean) => {
     if (nextInclusive === inclusive) return;
-    setLines(current => current.map(line => ({
-      ...line,
-      rate: line.taxTreatment === 'Taxable' && lineUsesInclusiveRate(line, inclusive) !== nextInclusive
-        ? nextInclusive ? line.rate * taxableMultiplier(line) : line.rate / taxableMultiplier(line)
-        : line.rate,
-      priceEntryMode: nextInclusive ? 'Inclusive' : 'Exclusive',
-    })));
+    setLines(current => changeInvoicePriceMode(current, service ? 'Service' : 'Sale', inclusive, nextInclusive));
     setInclusive(nextInclusive);
   };
 
@@ -362,35 +357,39 @@ export function DocumentComposer({
   const templateChosenByUser = useRef(false);
   const nonGstSelection = isNonGstInvoice(lines) || (hasBillTaxSelector && !lines.length && billTaxType === 'NonGST');
   const selectedTemplate = state.templates.find(template => template.id === templateId);
-  const templateTaxFeedback = selectedTemplate ? invoiceTemplateTaxFeedback(nonGstSelection, isNonGstTemplate(selectedTemplate)) : null;
+  const templateTaxFeedback = selectedTemplate ? invoiceTemplateTaxFeedback(nonGstSelection, isNonGstTemplate(selectedTemplate), service ? 'Service' : 'Sale') : null;
 
-  function changeBillTaxType(next: InvoiceTaxType) {
-    taxTypeChosenByUser.current = true;
-    if (next === 'NonGST') rememberItemTaxes(originalLines);
-    const restore = (line: Line): ItemTax | undefined => {
+  function restoreItemTax(line: Line): ItemTax | undefined {
       const previous = line.clientLineKey ? taxBeforeNonGst.current.get(line.clientLineKey) : undefined;
       if (previous) return previous;
       const productRecord = productChoices.find(item => item.id === line.productId) || state.products.find(item => item.id === line.productId);
       if (productRecord) return {tax: productRecord.tax, taxTreatment: 'Taxable'};
       const serviceRecord = state.serviceCatalog.find(item => item.id === line.serviceId);
-      return serviceRecord ? {tax: serviceRecord.tax, taxTreatment: 'Taxable'} : undefined;
-    };
+      return serviceRecord ? {tax: serviceRecord.tax, taxTreatment: 'Taxable'} :
+        service && !isEditMode && !source && !line.productId ? {tax: 18, taxTreatment: 'Taxable'} : undefined;
+  }
+  function changeBillTaxType(next: InvoiceTaxType) {
+    taxTypeChosenByUser.current = true;
+    if (next === 'NonGST') rememberItemTaxes(originalLines);
+    const restore = restoreItemTax;
     if (next === 'GST' && originalLines.some(line => line.taxTreatment === 'NonGST' && !restore(line))) {
       notify('Some original GST rates are unavailable. These items are set to 0%; choose their correct rates before issuing.');
     }
     setBillTaxType(next);
     setOriginalLines(current => applyInvoiceTaxType(current, next, restore));
+    if (service) {
+      const template = preferredInvoiceTemplate(state.templates, 'Service', next === 'NonGST', state.defaultTemplateId);
+      if (template) {setTemplateId(template.id); templateChosenByUser.current = false;}
+    }
   }
   useEffect(() => {
     // Initial demo state may render before live bootstrap completes. Only an
     // implicit selection follows the live default; explicit choices never switch.
     if (!templateChosenByUser.current && !source?.templateId && !params.get('edit') && !params.get('from')) {
-      const nonGstTemplate = state.templates.find(t => isNonGstTemplate(t) && t.status !== 'Archived');
-      const defaultTemplate = state.templates.find(t => t.id === state.defaultTemplateId && !isNonGstTemplate(t) && t.status !== 'Archived') ||
-        state.templates.find(t => !isNonGstTemplate(t) && t.status !== 'Archived');
-      setTemplateId(!purchase && nonGstSelection && nonGstTemplate ? nonGstTemplate.id : defaultTemplate?.id || '');
+      const preferred = preferredInvoiceTemplate(state.templates, service ? 'Service' : 'Sale', nonGstSelection, state.defaultTemplateId);
+      if (!purchase && preferred) setTemplateId(preferred.id);
     }
-  }, [isLive, state.defaultTemplateId, state.templates, source?.templateId, params, purchase, nonGstSelection]);
+  }, [isLive, state.defaultTemplateId, state.templates, source?.templateId, params, purchase, service, nonGstSelection]);
   const [shipSeparate, setShipSeparate] = useState(!!source?.shipTo);
   const [shipTo, setShipTo] = useState(
     source?.shipTo || { name: '', address: '', phone: '', state: 'Tamil Nadu', postalCode: '' }
@@ -769,15 +768,18 @@ export function DocumentComposer({
               name: p.productName,
               qty: p.quantity,
               rate: (p.billingRatePaise || p.unitCostPaise || 0) / 100,
-              tax: (p.taxBasisPoints || 1800) / 100,
+              tax: (p.taxBasisPoints ?? 1800) / 100,
               hsn: p.hsn || '847330',
               lineType: 'ConsumedPart',
+              priceEntryMode: p.priceEntryMode || 'Inclusive',
               serviceJobId: j._id,
               serials: p.serials || [],
               clientLineKey: uid('CLK'),
             });
           }
-          hydrateTaxLines(serviceLines);
+          rememberItemTaxes(serviceLines);
+          const defaults = taxTypeChosenByUser.current ? serviceLines : newServiceTaxDefaults(serviceLines);
+          hydrateTaxLines(defaults);
           notify('Loaded service job details and consumed parts.');
         })
         .catch(() => { });
@@ -816,9 +818,7 @@ export function DocumentComposer({
       notify('This product is already added. Change its quantity in the row.');
       return;
     }
-    setLines((ls) => [
-      ...ls,
-      {
+    const addedLine = {
         ...blankLine(),
         productId: p.id,
         lineType: 'Product',
@@ -840,8 +840,18 @@ export function DocumentComposer({
         hsn: p.hsn,
         warranty: p.warranty,
         clientLineKey: uid('CLK'),
-      } as any,
-    ]);
+      } as Line;
+    const defaultUsedSale = hasBillTaxSelector && p.condition === 'Used' && lines.length === 0 &&
+      !taxTypeChosenByUser.current && !isEditMode && !source && !replacementNumber;
+    if (defaultUsedSale) {
+      rememberItemTaxes([addedLine]);
+      const defaults = categoryInvoiceTaxDefaults('Used goods', [addedLine]);
+      setOriginalLines(defaults.lines);
+      setBillTaxType(defaults.taxType);
+      const preferred = preferredInvoiceTemplate(state.templates, 'Sale', true, state.defaultTemplateId);
+      if (preferred) setTemplateId(preferred.id);
+      templateChosenByUser.current = false;
+    } else setLines(ls => [...ls, addedLine]);
     if (p.condition === 'Used' && lines.length === 0) setCategory('Used goods');
     setProduct('');
   }
@@ -1169,7 +1179,10 @@ export function DocumentComposer({
         }
       }
 
-      const compatibility = invoiceTemplateTaxFeedback(isNonGstInvoice(lines), isNonGstTemplate(templateRecord));
+      const compatibility = invoiceTemplateTaxFeedback(isNonGstInvoice(lines), isNonGstTemplate(templateRecord), service ? 'Service' : 'Sale');
+      if (service && !isNonGstInvoice(lines) && !serviceGstTemplateCompatible(templateRecord)) {
+        notify('Select the GST Sales Invoice layout to show GST amounts and the tax summary for this service bill.'); return;
+      }
       if (compatibility.blocked) {
         notify(compatibility.message);
         return;
@@ -1282,7 +1295,7 @@ export function DocumentComposer({
           orderReference: orderRef.trim(),
           notes: notes.trim(),
           serviceJobId: params.get('job') || (job as any)?._id || (job as any)?.id || undefined,
-          sourceEnquiryId: params.get('enquiry') || (enquiry as any)?._id || (enquiry as any)?.id || undefined,
+          enquiryId: params.get('enquiry') || (enquiry as any)?._id || (enquiry as any)?.id || undefined,
           lines: linesPayload,
         };
 
@@ -1628,7 +1641,25 @@ export function DocumentComposer({
                       : 'Remove service and consumed-part rows before switching to goods. Keep repair work on a separate service invoice.');
                     return;
                   }
+                  if (replacementNumber && (next === 'Service') !== service) {
+                    notify('This draft reuses a cancelled number. Keep its original sales/service category.');
+                    return;
+                  }
                   setCategory(next);
+                  if (hasBillTaxSelector && !replacementNumber) {
+                    rememberItemTaxes(originalLines);
+                    const defaults = categoryInvoiceTaxDefaults(next, originalLines, restoreItemTax);
+                    setOriginalLines(defaults.lines);
+                    setBillTaxType(defaults.taxType);
+                    taxTypeChosenByUser.current = false;
+                    const preferred = preferredInvoiceTemplate(state.templates, next === 'Service' ? 'Service' : 'Sale', defaults.taxType === 'NonGST', state.defaultTemplateId);
+                    templateChosenByUser.current = false;
+                    if (preferred) setTemplateId(preferred.id);
+                    if (!originalLines.length) setInclusive(next !== 'Service');
+                    if (defaults.taxType === 'GST' && originalLines.some(line => line.taxTreatment === 'NonGST' && !restoreItemTax(line))) {
+                      notify('Category changed to GST. Some GST rates are unavailable and were set to 0%; review them before issuing.');
+                    }
+                  }
                   setProduct('');
                   setServiceId('');
                 }}>
@@ -1637,7 +1668,7 @@ export function DocumentComposer({
                   <option>Service</option>
                 </select>
                 <span className="muted">
-                  {hasBillTaxSelector ? <>This classifies the sale. Use Bill tax type for GST or Non-GST; use Mixed to choose per item. Service bills repair work separately.</> :
+                  {hasBillTaxSelector ? <>Changing category selects GST for New goods or Non-GST for Used goods and Service, with the matching template. You can then change Bill tax type; use Mixed to choose per item.</> :
                     <>This classifies the sale; it does not decide GST. For a legally non-GST sale—including an eligible used item—choose <strong>Non-GST</strong> in that item’s GST column. Service bills repair work separately.</>}
                 </span>
               </Field>
@@ -1650,11 +1681,12 @@ export function DocumentComposer({
                 <option value="Mixed">Mixed · choose per item</option>
               </select>
               <small>{billTaxType === 'NonGST'
-                ? 'Every item and added charge is Non-GST. Uses the NG sequence. Entered rates stay unchanged; review the total.'
+                ? service ? 'Non-GST service uses the SRV sequence and Service Invoice layout. No GST is added.' : 'Every item and added charge is Non-GST. Uses the NG sequence. Entered rates stay unchanged; review the total.'
                 : billTaxType === 'Mixed'
-                  ? 'Choose GST, Exempt or Non-GST for each item. If every item is Non-GST, the NG sequence is used.'
+                  ? service ? 'Mixed service bills use INV unless all items are Non-GST. Review each service and part separately.' : 'Choose GST, Exempt or Non-GST for each item. If every item is Non-GST, the NG sequence is used.'
                   : 'Keeps each item’s GST rate or Exempt treatment. Changing an item to Non-GST selects Mixed.'}</small>
-              {billTaxType === 'GST' && <small>After switching back from Non-GST, check each restored GST rate and the total.</small>}
+              {billTaxType === 'GST' && <small>{service ? 'GST service uses INV and the GST Sales Invoice layout. Select inclusive or exclusive pricing below and check the GST rate.' : 'After switching back from Non-GST, check each restored GST rate and the total.'}</small>}
+              {service && <small>At 18% GST, entering ₹500 with inclusive pricing totals ₹500; exclusive pricing totals ₹590. Check whether GST applies before choosing Non-GST.</small>}
             </Field>}
 
             <Field label="GST supply type">
@@ -3172,9 +3204,10 @@ export default function Documents({
   const invoicePaymentRows = !purchase && !quotation && record
     ? isLive
       ? (detailData?.receipts || []).map((receipt: any) => ({
+          receipt,
           id: receipt._id || receipt.id || receipt.receiptNumber,
           date: receipt.date,
-          account: Array.from(new Set((receipt.components || []).map((component: any) => component.account))).join(' + ') || '—',
+          account: Array.from(new Set((receipt.components || []).map((component: any) => component.account + ' / ' + component.method))).join(' + ') || '—',
           purpose: receipt.isReversed ? 'Customer receipt · Reversed' : 'Customer receipt',
           amount: ((receipt.allocations || [])
             .filter((allocation: any) => allocation.targetType === 'Invoice' && allocation.targetId === record.id)
@@ -4400,6 +4433,7 @@ export default function Documents({
                           <th>Account</th>
                           <th>Purpose</th>
                           <th>Amount</th>
+                          <th>Action</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -4409,6 +4443,7 @@ export default function Documents({
                               <td>{p.account}</td>
                               <td>{p.purpose}</td>
                               <td>{money(p.amount)}</td>
+                              <td>{isLive && p.receipt && <ReceiptAccountEditor receipt={p.receipt} onSaved={refreshDetail} />}</td>
                             </tr>
                           ))}
                       </tbody>
@@ -4426,8 +4461,10 @@ export default function Documents({
 
             <Card title="Related actions">
               <div className="body-pad stack">
+                {quotation && (detailData?.raw?.sourceEnquiryId || (record as Bill).enquiryId) && <Link className="btn secondary" href={'/enquiries?enquiry=' + (detailData?.raw?.sourceEnquiryId || (record as Bill).enquiryId)}>View source enquiry <ArrowUpRight size={15} /></Link>}
                 {!purchase && !quotation && (
                   <>
+                    {(detailData?.raw?.serviceJobId || (record as Bill).jobId) && <Link className="btn secondary" href={'/services/' + (detailData?.raw?.serviceJobId || (record as Bill).jobId)}>View source service job <ArrowUpRight size={15} /></Link>}
                     <h3>Supplier payment reference</h3>
                     <SupplyReference bill={record as Bill} state={state} />
                   </>

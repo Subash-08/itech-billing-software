@@ -1,3 +1,5 @@
+import {serviceGstTemplateCompatible} from '../lib/invoice-tax-selection';
+import {validateQuotationEnquiry} from './enquiry-quotations';
 import {isNonGstTemplate} from '@/lib/extensions';
 import {invoiceSeriesFor, isNonGstInvoice} from '@/lib/invoice-numbering';
 
@@ -457,6 +459,7 @@ async function createQuotationWithinTransaction(db: Db, identity: Identity, inpu
   const tenantId = identity.tenantId;
   const session = salesTransaction.getStore();
   const customer = await resolveCustomer(db, tenantId, input.customerId, session);
+  await validateQuotationEnquiry(db, tenantId, input.enquiryId, input.customerId, session);
   await resolveTemplate(db, tenantId, input.templateId, input.templateRevision, session);
   await assertSupplyTaxTreatment(db, tenantId, input, session);
   const quotationLines = input.lines.map(line => ({...line, directCostPaise: null, directCostConfirmed: false}));
@@ -552,6 +555,8 @@ export async function updateQuotation(db: Db, identity: Identity, id: string, ra
     }
     const tenantId = identity.tenantId;
     const customer = await resolveCustomer(db, tenantId, input.quotation.customerId, session);
+    const enquiryId = input.quotation.enquiryId ?? before.sourceEnquiryId;
+    await validateQuotationEnquiry(db, tenantId, enquiryId, input.quotation.customerId, session, enquiryId === before.sourceEnquiryId);
     await resolveTemplate(db, tenantId, input.quotation.templateId, input.quotation.templateRevision, session);
     const quotationLines = input.quotation.lines.map(line => ({...line, directCostPaise: null, directCostConfirmed: false}));
     const lines = await buildSaleLines(db, tenantId, quotationLines, input.quotation.inclusive, input.quotation.taxMode, session);
@@ -572,7 +577,7 @@ export async function updateQuotation(db: Db, identity: Identity, id: string, ra
       quotationDate: input.quotation.quotationDate, validUntil: input.quotation.validUntil,
       inclusive: input.quotation.inclusive, taxMode: input.quotation.taxMode, placeOfSupply: input.quotation.placeOfSupply,
       templateId: input.quotation.templateId, templateRevision: input.quotation.templateRevision,
-      sourceEnquiryId: input.quotation.enquiryId, serviceJobId: input.quotation.serviceJobId,
+      sourceEnquiryId: enquiryId, serviceJobId: input.quotation.serviceJobId,
       orderReference: input.quotation.orderReference, notes: input.quotation.notes,
       lines: nextLines, ...totals,
       version: before.version + 1, updatedAt: now, updatedBy: identity.userId,
@@ -667,6 +672,7 @@ async function prepareInvoiceDraft(db: Db, identity: Identity, input: CreateInvo
   const tenantId = identity.tenantId;
   const customer = await resolveCustomer(db, tenantId, input.customerId, session);
   const template = await resolveTemplate(db, tenantId, input.templateId, input.templateRevision, session);
+  if (input.invoiceKind === 'Service' && !isNonGstInvoice(input.lines) && !serviceGstTemplateCompatible(template.snapshot)) throw new AppError(400, 'GST service bills require a GST-capable layout showing GST amounts and the tax summary. Select GST Sales Invoice.');
   if (isNonGstTemplate(template.snapshot) && !isNonGstInvoice(input.lines)) throw new AppError(400, 'Select a GST-capable template when any invoice item is not Non-GST.');
   await assertSupplyTaxTreatment(db, tenantId, input, session);
   const protectedLines = costSafeInputLines(input.lines, identity, priorLines);
@@ -767,6 +773,7 @@ export async function issueInvoice(db: Db, identity: Identity, rawInput: IssueIn
     await assertSalePostingDay(db, tenantId, draft.invoiceDate, session);
     await resolveCustomer(db, tenantId, draft.customerId, session);
     const template = await resolveTemplate(db, tenantId, draft.templateId, draft.templateRevision, session);
+    if (draft.invoiceKind === 'Service' && !isNonGstInvoice(draft.lines) && !serviceGstTemplateCompatible(template.snapshot)) throw new AppError(400, 'GST service bills require the GST Sales Invoice layout with GST amounts and tax summary.');
     if (isNonGstTemplate(template.snapshot) && !isNonGstInvoice(draft.lines)) throw new AppError(400, 'Select a GST-capable template when any invoice item is not Non-GST.');
     const seller = await col(db, 'companySettings').findOne({tenantId}, {session});
     if (!seller?.name) throw new AppError(409, 'Complete company settings before issuing.');
@@ -1167,7 +1174,7 @@ export const listQuotations = (db: Db, identity: Identity, raw: unknown, listVie
 // 7. Get Invoice
 export async function getInvoice(db: Db, identity: Identity, invoiceId: string, view: 'full' | 'workspace' | 'invoice' = 'full') {
   const scope = {tenantId: identity.tenantId, invoiceId};
-  const [invoice, receipts, warranties, invoiceAdjustments] = await Promise.all([
+  const [invoice, receipts, warranties, invoiceAdjustments, receiptGate] = await Promise.all([
     col<InvoiceDocument>(db, 'invoices').findOne({_id: invoiceId, tenantId: identity.tenantId}),
     view === 'invoice' ? Promise.resolve([]) : col(db, 'customerReceipts').find({
       tenantId: identity.tenantId,
@@ -1180,10 +1187,11 @@ export async function getInvoice(db: Db, identity: Identity, invoiceId: string, 
       ? col(db, 'warranties').find(scope).sort({createdAt: -1}).limit(50).toArray()
       : Promise.resolve([]),
     getPublicInvoiceAdjustments(db, identity.tenantId, [invoiceId]),
+    view === 'invoice' ? Promise.resolve(null) : col(db, 'businessDayGates').findOne({tenantId: identity.tenantId}, {projection: {closedThrough: 1}}),
   ]);
     if (!invoice) throw new AppError(404, 'Invoice not found.');
     const normalized = {...invoice, invoiceNumber: invoice.invoiceNumber || invoice.archivedInvoiceNumber, paymentStatus: invoicePaymentStatus(invoice as any), invoiceAdjustments};
-    return {invoice: hasProfitAccess(identity) ? normalized : withoutPrivateProfitFields(normalized), receipts, warranties};
+    return {invoice: hasProfitAccess(identity) ? normalized : withoutPrivateProfitFields(normalized), receipts: receipts.map(receipt => ({...receipt, accountEditable: !receipt.isReversed && receipt.date <= todayInKolkata() && (!receiptGate?.closedThrough || receipt.date > receiptGate.closedThrough)})), warranties};
 }
 
 // 8. Get Quotation

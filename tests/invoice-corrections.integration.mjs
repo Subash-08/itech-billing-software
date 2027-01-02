@@ -771,7 +771,7 @@ try {
     const payload = {customerId: 'CUSTOMER', invoiceKind: 'Sale', businessCategory: 'UsedGoods', invoiceDate: date,
       inclusive: true, taxMode: 'Intra-state', placeOfSupply: 'Tamil Nadu', templateId: 'NG-TEMPLATE', templateRevision: 1,
       idempotencyKey: 'ng-number-draft', lines: [item]};
-    assert.equal(invoiceSeriesFor('Service', [item]).type, 'NonGstInvoice');
+    assert.equal(invoiceSeriesFor('Service', [item]).type, 'ServiceInvoice');
     assert.equal(invoiceSeriesFor('Sale', [item, {...item, taxTreatment: 'Taxable'}]).type, 'Invoice');
     assert.equal(invoiceSeriesFor('Sale', [{taxTreatment: 'Exempt'}]).type, 'Invoice');
     await assert.rejects(sales.createInvoiceDraft(db, identity, {...payload, idempotencyKey: 'ng-bad-template', lines: [{...item, taxTreatment: 'Taxable', taxBasisPoints: 1800}]}), /GST-capable/);

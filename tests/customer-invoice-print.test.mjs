@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 const root=fileURLToPath(new URL('..',import.meta.url)),require=createRequire(root+'/package.json');
 const {transformSync}=require('next/dist/build/swc'),cache=new Map();
-function load(file){file=path.resolve(root,file);if(!path.extname(file))file+='.ts';if(cache.has(file))return cache.get(file).exports;const module={exports:{}};cache.set(file,module);const code=transformSync(fs.readFileSync(file,'utf8'),{filename:file,jsc:{parser:{syntax:'typescript',tsx:file.endsWith('.tsx')},target:'es2022',transform:{react:{runtime:'automatic'}}},module:{type:'commonjs'}}).code;vm.runInNewContext(code,{module,exports:module.exports,console,process,Buffer,Intl,Date,require(id){return id.startsWith('.')?load(path.resolve(path.dirname(file),id)):id.startsWith('@/')?load(id.slice(2)):require(id);}});return module.exports;}
+function load(file){file=path.resolve(root,file);if(!path.extname(file))file+=fs.existsSync(file+'.tsx')?'.tsx':'.ts';if(cache.has(file))return cache.get(file).exports;const module={exports:{}};cache.set(file,module);const code=transformSync(fs.readFileSync(file,'utf8'),{filename:file,jsc:{parser:{syntax:'typescript',tsx:file.endsWith('.tsx')},target:'es2022',transform:{react:{runtime:'automatic'}}},module:{type:'commonjs'}}).code;vm.runInNewContext(code,{module,exports:module.exports,console,process,Buffer,Intl,Date,require(id){return id.startsWith('.')?load(path.resolve(path.dirname(file),id)):id.startsWith('@/')?load(id.slice(2)):require(id);}});return module.exports;}
 const {customerInvoicePrintProjection:project}=load('lib/customer-invoice-print.ts');
 const {mapInvoiceFromApi:map}=load('lib/mappers.ts');
 const {totals}=load('lib/domain.ts');

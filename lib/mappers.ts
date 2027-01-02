@@ -369,6 +369,7 @@ export function mapInvoiceFromApi(doc: any) {
     invoiceDiscountPaise: snap.invoiceDiscountPaise || 0,
     discountLabel: snap.discountLabel || '', invoiceDiscountBps: snap.invoiceDiscountBps || 0,
     invoiceNumber: snap.invoiceNumber || doc.invoiceNumber || doc.archivedInvoiceNumber || '',
+    jobId: doc.serviceJobId || snap.serviceJobId || undefined,
     customerId: doc.customerId || '',
     date: snap.invoiceDate || doc.invoiceDate || '',
     due: snap.dueDate || doc.dueDate || doc.invoiceDate || '',
@@ -469,6 +470,7 @@ export function mapQuotationFromApi(doc: any) {
   return {
     id: doc._id || doc.id,
     quotationNumber: doc.quotationNumber || '',
+    enquiryId: doc.sourceEnquiryId || undefined,
     customerId: doc.customerId || '',
     date: doc.quotationDate || '',
     due: doc.validUntil || doc.quotationDate || '',

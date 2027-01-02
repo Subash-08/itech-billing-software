@@ -1,4 +1,4 @@
-import {formatIssuedInvoiceNumber} from '@/lib/invoice-numbering';
+import {allocateInvoiceNumber} from './invoice-number-settings';
 import 'server-only';
 import {planSupplierPayment} from '../lib/supplier-payment-plan';
 import {getSupplierPaymentBills} from './supplier-payment-plan';
@@ -95,6 +95,10 @@ export async function nextTenantSequence(
   prefix: string,
   session?: ClientSession
 ): Promise<string> {
+  if (sequenceType === 'Invoice' || sequenceType === 'ServiceInvoice' || sequenceType === 'NonGstInvoice') {
+    if (!session) throw new AppError(500, 'Invoice numbering requires an issue transaction.');
+    return allocateInvoiceNumber(db, tenantId, sequenceType, session);
+  }
   const counterId = `CNT-${tenantId}-${sequenceType}-${year}`;
   const res = await col<TenantCounterDocument>(db, 'tenantCounters').findOneAndUpdate(
     {_id: counterId, tenantId, sequenceType, year},
@@ -102,10 +106,6 @@ export async function nextTenantSequence(
     {upsert: true, returnDocument: 'after', session}
   );
   const val = res?.currentValue || 1;
-  if (sequenceType === 'Invoice' || sequenceType === 'ServiceInvoice' || sequenceType === 'NonGstInvoice') {
-    try {return formatIssuedInvoiceNumber(prefix, year, val);}
-    catch (error) {throw new AppError(409, error instanceof Error ? error.message : 'Invoice numbering is unavailable.');}
-  }
   return `${prefix}-${year}-${String(val).padStart(4, '0')}`;
 }
 

@@ -266,6 +266,7 @@ export async function GET(request: Request) {
 
       autoTable(doc, {
         startY: y,
+        margin: {left: 14, right: 14},
         body: [[companyLines.join('\n'), metaLines.join('\n')]],
         theme: tmpl.borders ? 'grid' : 'plain',
         styles: {fontSize: 9, cellPadding: 2, lineColor: [90,90,90], lineWidth: 0.15},
@@ -302,6 +303,7 @@ export async function GET(request: Request) {
 
       autoTable(doc, {
         startY: y,
+        margin: {left: 14, right: 14},
         body: [[buyerLines.join('\n'), shipLines.join('\n')]],
         theme: tmpl.borders ? 'grid' : 'plain',
         styles: {fontSize: 9, cellPadding: 2, lineColor: [90,90,90], lineWidth: 0.15},
@@ -365,6 +367,7 @@ export async function GET(request: Request) {
 
       autoTable(doc, {
         startY: y,
+        margin: {left: 14, right: 14},
         head: [tableHead],
         body: tableBody,
         theme: tmpl.borders ? 'grid' : tmpl.striped ? 'striped' : 'plain',
@@ -402,6 +405,7 @@ export async function GET(request: Request) {
       if (summaryRows.length > 0) {
         autoTable(doc, {
           startY: y,
+          margin: {left: 14, right: 14},
           body: summaryRows,
           theme: 'plain',
           styles: {fontSize: 9, cellPadding: 1.5},
@@ -424,6 +428,7 @@ export async function GET(request: Request) {
       if (notesBlock.length > 0) {
         autoTable(doc, {
           startY: y,
+          margin: {left: 14, right: 14},
           body: [[notesBlock.join('\n')]],
           theme: 'plain',
           styles: {fontSize: 8, fontStyle: 'italic', cellPadding: 1},

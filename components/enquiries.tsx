@@ -1,7 +1,11 @@
 'use client';
 import {businessDate} from '@/lib/business-date';
 import {useState, useEffect, useCallback, useRef} from 'react';
-import Link from '@/components/workspace-navigation';
+import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
+import {mapEnquiryFromApi} from '@/lib/mappers';
+import Link, {useRouter, useSearchParams} from '@/components/workspace-navigation';
+import EnquiryQuotations from './enquiry-quotations';
+import {markChangesSaved} from './unsaved-changes';
 import {Plus, Pencil, ArrowUpRight, ChevronLeft, ChevronRight, UserPlus} from 'lucide-react';
 import {Enquiry, uid, money} from '@/lib/domain';
 import {useStore, PaginationResult} from './store';
@@ -13,6 +17,10 @@ const cats = ['New laptop', 'Used laptop', 'PC build', 'Accessories', 'Other'];
 
 export default function Enquiries() {
   const {state, setState, notify, isLive, fetchEnquiriesPage, saveEnquiryApi} = useStore();
+  const router = useRouter();
+  const params = useSearchParams();
+  const selectedEnquiryId = params.get('enquiry');
+  const [quotationEnquiry, setQuotationEnquiry] = useState<Enquiry | null>(null);
   const [q, setQ] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const requestRef = useRef(0);
@@ -25,6 +33,18 @@ export default function Enquiries() {
   const [saving, setSaving] = useState(false);
   const [newCustomer, setNewCustomer] = useState(false);
   const [liveData, setLiveData] = useState<PaginationResult<Enquiry> | null>(null);
+  useEffect(() => {
+    if (!selectedEnquiryId) return;
+    if (!isLive) {const enquiry = state.enquiries.find(item => item.id === selectedEnquiryId); if (enquiry) setForm({...enquiry}); return;}
+    let active = true;
+    fetch('/api/enquiries/' + encodeURIComponent(selectedEnquiryId)).then(async response => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not open the enquiry.');
+      if (active) setForm(mapEnquiryFromApi(data));
+    }).catch(error => {if (active) notify(error.message || 'Could not open the enquiry.');});
+    return () => {active = false;};
+  }, [selectedEnquiryId, isLive]);
+
 
   const categoryOptions = Array.from(new Set([
     ...cats,
@@ -71,9 +91,10 @@ export default function Enquiries() {
   const total = isLive ? (liveData?.total || 0) : demoList.length;
   const totalPages = isLive ? (liveData?.totalPages || 1) : 1;
 
-  async function handleSave(e: React.FormEvent) {
+  async function handleSave(e: React.FormEvent, createQuote = false) {
     e.preventDefault();
-    if (!form) return;
+    const savedForm = (e.currentTarget as HTMLElement).closest('[role="dialog"]') as HTMLElement | null;
+    if (!form || saving) return;
 
     if (isLive) {
       setSaving(true);
@@ -97,7 +118,9 @@ export default function Enquiries() {
         }
 
         notify(isEdit ? 'Enquiry updated.' : 'Enquiry created.');
+        markChangesSaved(savedForm);
         setForm(null);
+        if (createQuote) router.push(`/quotations/new?enquiry=${res.enquiry?._id || res.enquiry?.enquiry?._id || form.id}&customer=${form.customerId}`);
         loadLiveEnquiries();
       } catch (err: any) {
         notify(err.message || 'Failed to save enquiry.');
@@ -112,7 +135,9 @@ export default function Enquiries() {
           : [form, ...s.enquiries],
       }));
       notify('Enquiry saved.');
+      markChangesSaved(savedForm);
       setForm(null);
+      if (createQuote) router.push(`/quotations/new?enquiry=${form.id}&customer=${form.customerId}`);
     }
   }
 
@@ -229,10 +254,11 @@ export default function Enquiries() {
                         <Pencil size={16} />
                       </button>
                       {!['Won', 'Closed'].includes(e.status) && (
-                        <Link className="text-link" href={`/quotations/new?enquiry=${e.id}`}>
+                        <Link className="text-link" href={`/quotations/new?enquiry=${e.id}&customer=${e.customerId}`}>
                           Quote <ArrowUpRight size={14} />
                         </Link>
                       )}
+                      <button type="button" className="text-link" onClick={() => setQuotationEnquiry(e)}>Quotations</button>
                       <Link className="text-link" href={`/communication?customer=${e.customerId}`}>
                         Message
                       </Link>
@@ -285,7 +311,7 @@ export default function Enquiries() {
           }
           onClose={() => setForm(null)}
         >
-          <form onSubmit={handleSave}>
+          <form onSubmit={event => handleSave(event, (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-create-quote') === 'true')}>
             <div className="form-body form-grid">
               <Field label="Customer">
                 <div className="field-with-action">
@@ -376,10 +402,12 @@ export default function Enquiries() {
               <Btn type="submit" disabled={saving}>
                 {saving ? 'Saving…' : 'Save enquiry'}
               </Btn>
+              {!['Won', 'Closed'].includes(form.status) && <button type="submit" className="btn secondary" data-create-quote="true" disabled={saving}>Save & create quotation</button>}
             </div>
           </form>
         </Modal>
       )}
+      {quotationEnquiry && <EnquiryQuotations enquiry={quotationEnquiry} onClose={() => {setQuotationEnquiry(null); if (isLive) void loadLiveEnquiries();}} />}
       {newCustomer && (
         <PersonForm
           onClose={() => setNewCustomer(false)}

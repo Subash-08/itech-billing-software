@@ -1,4 +1,5 @@
 'use client';
+import {invoiceTemplateAllowedForSelection} from '@/lib/invoice-tax-selection';
 import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
 
 import {isNonGstTemplate} from '@/lib/extensions';
@@ -510,7 +511,7 @@ export default function Reports() {
                           onChange={(e) => setTemplate(e.target.value)}
                         >
                           <option value="">Saved invoice layouts</option>
-                          {state.templates.filter(t => t.status !== 'Archived' && (!isNonGstTemplate(t) || (selected.length > 0 && invoiceExportBills.filter(bill => selected.includes(bill.id)).every(bill => isNonGstInvoice(bill.lines))))).map((t) => (
+                          {state.templates.filter(t => t.status !== 'Archived' && (!isNonGstTemplate(t) || selected.length > 0) && invoiceExportBills.filter(bill => selected.includes(bill.id)).every(bill => invoiceTemplateAllowedForSelection(t, bill.kind, bill.lines))).map((t) => (
                             <option key={t.id} value={t.id}>
                               {t.name}
                             </option>

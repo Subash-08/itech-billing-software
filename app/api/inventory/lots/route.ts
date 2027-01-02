@@ -1,3 +1,4 @@
+import {stockLotPurchasePricing} from '@/lib/stock-lot-pricing';
 import {endpoint, requireIdentity} from '@/server/auth';
 import {database} from '@/server/db';
 import {col} from '@/server/purchase-service';
@@ -48,6 +49,7 @@ export async function GET(request: Request) {
 
     const enriched = lots.map(l => ({
       ...l,
+      purchasePricing: stockLotPurchasePricing(l, prodMap.get(l.productId), l.purchaseId ? purchaseMap.get(l.purchaseId) : undefined),
       product: prodMap.get(l.productId),
       purchase: l.purchaseId ? purchaseMap.get(l.purchaseId) : undefined,
       settlementStatus: l.purchaseId

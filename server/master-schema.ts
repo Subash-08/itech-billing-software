@@ -254,7 +254,10 @@ export const OpeningDraftSchema = z.object({
   draftStockLots: z.array(DraftStockLotSchema).default([]),
   invoiceNumbering: z.object({year: z.string().regex(/^\d{4}-\d{4}$/),
     next: z.object({Invoice: z.number().int().positive(), ServiceInvoice: z.number().int().positive(),
-      NonGstInvoice: z.number().int().positive()}).strict()}).strict().optional(),
+      NonGstInvoice: z.number().int().positive()}).strict(),
+    prefixes: z.object({Invoice: z.string().trim().min(1).max(11), ServiceInvoice: z.string().trim().min(1).max(11), NonGstInvoice: z.string().trim().min(1).max(11)}).strict().optional(),
+    versions: z.object({Invoice: z.number().int().nonnegative(), ServiceInvoice: z.number().int().nonnegative(), NonGstInvoice: z.number().int().nonnegative()}).strict().optional(),
+  }).strict().optional(),
 }).strict().superRefine((data, ctx) => {
   for (let i = 0; i < data.draftReceivables.length; i++) {
     if (data.draftReceivables[i].date > data.cutoffDate) {

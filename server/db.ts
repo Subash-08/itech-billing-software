@@ -33,7 +33,7 @@ const globalDb = globalThis as typeof globalThis & {
   itechRuntimeIndexCheck?: Promise<void>;
 };
 
-const REQUIRED_INDEX_MANIFEST_VERSION = 8;
+const REQUIRED_INDEX_MANIFEST_VERSION = 10;
 
 function isDnsDiscoveryError(err: any): boolean {
   if (!err) return false;
@@ -325,6 +325,8 @@ export async function ensureIndexes() {
         safeCreateIndex(db.collection('invoices'), {tenantId: 1, status: 1, promisedPaymentDate: 1}),
         safeCreateIndex(db.collection('openingPayables'), {tenantId: 1, supplierId: 1, remainingAmountPaise: 1}),
         safeCreateIndex(db.collection('serviceJobs'), {tenantId: 1, status: 1, updatedAt: 1}),
+        safeCreateIndex(db.collection('serviceJobs'), {tenantId: 1, jobNumber: 1}),
+        safeCreateIndex(db.collection('serviceJobs'), {tenantId: 1, 'jobNumberHistory.from': 1}),
         safeCreateIndex(db.collection('enquiries'), {tenantId: 1, status: 1, followUpDate: 1}),
         safeCreateIndex(db.collection('attentionReads'), {tenantId: 1, userId: 1, key: 1}, {unique: true}),
         safeCreateIndex(db.collection('attentionReads'), {expiresAt: 1}, {expireAfterSeconds: 0}),
@@ -364,10 +366,17 @@ export async function ensureIndexes() {
 
         safeCreateIndex(db.collection('tenantAccountBalances'), {tenantId: 1, account: 1}, {unique: true}),
         safeCreateIndex(db.collection('tenantCounters'), {tenantId: 1, sequenceType: 1, year: 1}, {unique: true}),
+        safeCreateIndex(db.collection('invoiceNumberSeries'), {tenantId: 1, type: 1}, {unique: true}),
+        safeCreateIndex(db.collection('invoiceNumberSeries'), {tenantId: 1, prefix: 1}, {unique: true}),
+        safeCreateIndex(db.collection('invoiceNumberPrefixes'), {tenantId: 1, prefix: 1}, {unique: true}),
+        safeCreateIndex(db.collection('invoices'), {tenantId: 1, archivedInvoiceNumber: 1}),
+        safeCreateIndex(db.collection('invoices'), {tenantId: 1, invoiceNumber: 1, _id: 1}),
+        safeCreateIndex(db.collection('invoices'), {tenantId: 1, 'numberReuse.number': 1}),
         safeCreateIndex(db.collection('idempotencyOperations'), {tenantId: 1, idempotencyKey: 1}, {unique: true}),
 
         // Phase 4: Quotations, invoices, customer receipts/advances/allocations, warranties, reservations
         safeCreateIndex(db.collection('quotations'), {tenantId: 1, quotationNumber: 1}, {unique: true}),
+        safeCreateIndex(db.collection('quotations'), {tenantId: 1, sourceEnquiryId: 1, customerId: 1, createdAt: -1, _id: -1}),
         safeCreateIndex(db.collection('quotations'), {tenantId: 1, status: 1, createdAt: -1}),
         safeCreateIndex(db.collection('quotations'), {tenantId: 1, quotationDate: -1, createdAt: -1, _id: -1}),
         safeCreateIndex(db.collection('quotations'), {tenantId: 1, customerId: 1, status: 1, createdAt: -1}),

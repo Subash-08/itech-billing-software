@@ -1,4 +1,5 @@
 import type {CSSProperties, ReactNode} from 'react';
+import DeclarationText from './declaration-text';
 import {Bill, State, lineTotal, totals, invoiceDiscountSummary} from '@/lib/domain';
 import {isNonGstInvoice} from '@/lib/invoice-numbering';
 import {InvoiceTemplate} from '@/lib/extensions';
@@ -87,7 +88,7 @@ export default function ReferenceInvoice({bill, template: t, shop, customer, sup
       {f.amountWords && <div className="ref-words"><i>E. & O.E.</i><span>Amount Chargeable (in words)</span><b>INR {amountWords(sum.total)}</b></div>}
       {f.payments && bill.kind !== 'Quotation' && <div className="ref-payment">Received: ₹ {num(received)} <span>Outstanding: ₹ {num(due)}</span></div>}
       {f.taxSummary && <><table className="ref-tax-summary"><thead><tr><th rowSpan={2}>HSN/SAC</th><th rowSpan={2}>Taxable<br/>Value</th><th colSpan={2}>{inter ? 'Integrated Tax' : 'Central Tax'}</th>{!inter && <th colSpan={2}>State Tax</th>}<th rowSpan={2}>Total<br/>Tax Amount</th></tr><tr><th>Rate</th><th>Amount</th>{!inter && <><th>Rate</th><th>Amount</th></>}</tr></thead><tbody>{groups.map((g,i)=><tr key={i}><td>{g.hsn}</td><td>{num(g.base)}</td><td>{inter?g.rate:g.rate/2}%</td><td>{num(inter?g.igst:g.cgst)}</td>{!inter&&<><td>{g.rate/2}%</td><td>{num(g.sgst)}</td></>}<td>{num(g.cgst+g.sgst+g.igst)}</td></tr>)}<tr className="ref-tax-total"><td>Total</td><td>{num(sum.base)}</td><td/><td>{num(inter?sum.igst:sum.cgst)}</td>{!inter&&<><td/><td>{num(sum.sgst)}</td></>}<td>{num(sum.tax)}</td></tr></tbody></table>{f.taxWords !== false && <div className="ref-tax-words">Tax Amount (in words): <b>INR {amountWords(sum.tax)}</b></div>}</>}
-      <section className="ref-bottom"><div className="ref-declaration">{f.declaration&&<><u>Declaration</u><p>{shop.declaration}</p></>}{f.notes&&bill.notes&&<p>{bill.notes}</p>}</div><div className="ref-bank-sign">{f.bank&&<div className="ref-bank">Company's Bank Details<p>A/c Holder's Name : <b>{shop.name}</b></p><p>Bank Name : <b>{shop.bank}</b></p><p>A/c No. : <b>{shop.account}</b></p><p>Branch &amp; IFS Code : <b>{shop.ifsc}</b></p></div>}{f.signatures&&<div className="ref-sign"><b>for {shop.name}</b><span>Authorised Signatory</span></div>}</div></section>
+      <section className="ref-bottom"><div className="ref-declaration">{f.declaration&&<><u>Declaration</u><p><DeclarationText value={shop.declaration} /></p></>}{f.notes&&bill.notes&&<p>{bill.notes}</p>}</div><div className="ref-bank-sign">{f.bank&&<div className="ref-bank">Company's Bank Details<p>A/c Holder's Name : <b>{shop.name}</b></p><p>Bank Name : <b>{shop.bank}</b></p><p>A/c No. : <b>{shop.account}</b></p><p>Branch &amp; IFS Code : <b>{shop.ifsc}</b></p></div>}{f.signatures&&<div className="ref-sign"><b>for {shop.name}</b><span>Authorised Signatory</span></div>}</div></section>
     </div>{f.footer&&<p className="ref-footer">{t.footer}</p>}{demo&&<p className="ref-footer ref-demo">DEMO — not a valid tax invoice</p>}
   </article></div>;
 }

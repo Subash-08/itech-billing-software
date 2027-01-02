@@ -39,13 +39,19 @@ export const CreateServiceJobSchema = z.object({
     photos: z.array(z.string()).max(5).optional().default([]),
   }),
   reportedProblem: z.string().trim().min(3, 'Reported problem is required').max(1000),
-  initialEstimatePaise: z.number().int().nonnegative().optional(),
+  initialEstimatePaise: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   idempotencyKey: z.string().min(8).max(128),
 });
 export type CreateServiceJobInput = z.infer<typeof CreateServiceJobSchema>;
 
 export const UpdateServiceJobStatusSchema = z.object({
   brand: z.string().trim().min(1).max(50).optional(),
+  deviceType: DeviceTypeSchema.optional(),
+  model: z.string().trim().min(1).max(50).optional(),
+  serialNumber: z.string().trim().max(100).optional(),
+  conditionNotes: z.string().max(500).optional(),
+  reportedProblem: z.string().trim().min(3).max(1000).optional(),
+  estimatedCostPaise: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   status: ServiceJobStatusSchema,
   notes: z.string().max(1000).optional(),
   diagnosticNotes: z.string().max(1000).optional(),
@@ -56,7 +62,7 @@ export const UpdateServiceJobStatusSchema = z.object({
 export type UpdateServiceJobStatusInput = z.infer<typeof UpdateServiceJobStatusSchema>;
 
 export const UpdateEstimateSchema = z.object({
-  estimatedCostPaise: z.number().int().nonnegative(),
+  estimatedCostPaise: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   status: EstimateStatusSchema,
   notes: z.string().max(500).optional(),
   expectedVersion: z.number().int().nonnegative(),

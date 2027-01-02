@@ -1,3 +1,4 @@
+import {receiptInvoiceAccountAmounts} from '../lib/receipt-attribution';
 import {invoiceSettlementPresentation} from '@/lib/invoice-settlement';
 import 'server-only';
 import {getDatedInvoiceEvents} from './invoice-dated-events';
@@ -834,7 +835,7 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
           $sum: {
             $cond: [
               {$ne: [{$ifNull: ['$qty', null]}, null]},
-              {$cond: [{$gt: ['$qty', 0]}, '$qty', 0]},
+              {$cond: [{$or: [{$eq: ['$receiptAccountCorrection', true]}, {$gt: ['$qty', 0]}]}, '$qty', 0]},
               {$cond: [{$eq: ['$direction', 'In']}, '$amountPaise', 0]},
             ],
           },
@@ -843,7 +844,7 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
           $sum: {
             $cond: [
               {$ne: [{$ifNull: ['$qty', null]}, null]},
-              {$cond: [{$lt: ['$qty', 0]}, {$abs: '$qty'}, 0]},
+              {$cond: [{$and: [{$ne: ['$receiptAccountCorrection', true]}, {$lt: ['$qty', 0]}]}, {$abs: '$qty'}, 0]},
               {$cond: [{$eq: ['$direction', 'Out']}, '$amountPaise', 0]},
             ],
           },
@@ -930,18 +931,19 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
     let cashCustomerRefundsPaise = 0;
     let bankCustomerRefundsPaise = 0;
     const receiptByInvoice = new Map<string, {cashPaise: number; bankPaise: number}>();
-    const receiptInvoiceBySource = new Map<string, string>();
-
-    for (const movement of dayMovements) {
-      if (movement.sourceType === 'CustomerReceipt' && movement.sourceId && movement.invoiceId) {
-        receiptInvoiceBySource.set(movement.sourceId, movement.invoiceId);
-      }
-    }
+    const receiptIds = [...new Set(dayMovements.filter(m => ['CustomerReceipt', 'CustomerReceiptReversal'].includes(m.sourceType) && m.sourceId).map(m => m.sourceId))];
+    const receipts = receiptIds.length ? await col(db, 'customerReceipts').find({tenantId, _id: {$in: receiptIds}},
+      {projection: {totalAmountPaise: 1, allocations: 1}}).toArray() : [];
+    const receiptsById = new Map(receipts.map(receipt => [receipt._id, receipt]));
+    const receiptAccountTotals = new Map<string, {cashPaise: number; bankPaise: number}>();
 
     for (const m of dayMovements) {
       const signedVal = signedAccountMovementPaise(m);
       const isCash = m.account === 'Cash';
-      if (isCash) {
+      if (m.receiptAccountCorrection) {
+        if (isCash) dayCashInPaise += signedVal;
+        else dayBankInPaise += signedVal;
+      } else if (isCash) {
         if (signedVal > 0) dayCashInPaise += signedVal;
         else dayCashOutPaise += Math.abs(signedVal);
       } else if (m.account === 'Bank' || m.account === 'Bank account') {
@@ -949,24 +951,19 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
         else dayBankOutPaise += Math.abs(signedVal);
       }
 
-      if (m.sourceType === 'CustomerReceipt' && signedVal > 0) {
+      if (m.sourceType === 'CustomerReceipt' || m.sourceType === 'CustomerReceiptReversal') {
         if (isCash) customerCashPaise += signedVal;
         else customerBankPaise += signedVal;
-        if (m.invoiceId) {
-          const invoiceReceipt = receiptByInvoice.get(m.invoiceId) || {cashPaise: 0, bankPaise: 0};
-          if (isCash) invoiceReceipt.cashPaise += signedVal;
-          else invoiceReceipt.bankPaise += signedVal;
-          receiptByInvoice.set(m.invoiceId, invoiceReceipt);
-        }
-      } else if (m.sourceType === 'CustomerReceiptReversal' && signedVal < 0) {
-        if (isCash) customerCashPaise -= Math.abs(signedVal);
-        else customerBankPaise -= Math.abs(signedVal);
-        const reversedInvoiceId = m.sourceId ? receiptInvoiceBySource.get(m.sourceId) : undefined;
-        if (reversedInvoiceId) {
-          const invoiceReceipt = receiptByInvoice.get(reversedInvoiceId) || {cashPaise: 0, bankPaise: 0};
-          if (isCash) invoiceReceipt.cashPaise -= Math.abs(signedVal);
-          else invoiceReceipt.bankPaise -= Math.abs(signedVal);
-          receiptByInvoice.set(reversedInvoiceId, invoiceReceipt);
+        if (receiptsById.has(m.sourceId)) {
+          const totals = receiptAccountTotals.get(m.sourceId) || {cashPaise: 0, bankPaise: 0};
+          if (isCash) totals.cashPaise += signedVal;
+          else totals.bankPaise += signedVal;
+          receiptAccountTotals.set(m.sourceId, totals);
+        } else if (m.invoiceId) {
+          const received = receiptByInvoice.get(m.invoiceId) || {cashPaise: 0, bankPaise: 0};
+          if (isCash) received.cashPaise += signedVal;
+          else received.bankPaise += signedVal;
+          receiptByInvoice.set(m.invoiceId, received);
         }
       }
 
@@ -992,6 +989,14 @@ export async function getAccountRegister(db: Db, identity: Identity, rawQuery: u
       } else if (m.sourceType === 'CustomerRefundReversal' && signedVal > 0) {
         if (isCash) cashCustomerRefundsPaise -= signedVal;
         else bankCustomerRefundsPaise -= signedVal;
+      }
+    }
+
+    for (const [receiptId, totals] of receiptAccountTotals) {
+      const shares = receiptInvoiceAccountAmounts(receiptsById.get(receiptId) as any, totals.cashPaise, totals.bankPaise);
+      for (const [invoiceId, amount] of shares) {
+        const previous = receiptByInvoice.get(invoiceId) || {cashPaise: 0, bankPaise: 0};
+        receiptByInvoice.set(invoiceId, {cashPaise: previous.cashPaise + amount.cashPaise, bankPaise: previous.bankPaise + amount.bankPaise});
       }
     }
 

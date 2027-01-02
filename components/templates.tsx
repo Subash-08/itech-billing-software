@@ -1,4 +1,6 @@
 'use client';
+import {invoiceTemplateAllowedForSelection} from '@/lib/invoice-tax-selection';
+import DeclarationText from './declaration-text';
 import {workspaceFetch as fetch} from '@/lib/workspace-fetch';
 
 import {requestDiscardChanges} from './unsaved-changes';
@@ -310,7 +312,7 @@ function OriginalTemplateInvoice({
               {f.declaration && (
                 <>
                   <strong>Declaration</strong>
-                  <p>{s.declaration}</p>
+                  <p><DeclarationText value={s.declaration} /></p>
                 </>
               )}
               {f.notes && bill.notes && (
@@ -383,7 +385,7 @@ export function PrintDialog({bills, onClose, initialLayout = ''}: {bills: Bill[]
   }, [bills, isLive]);
   const printableBills = readyBills.map(bill => originalForAudit ? {...bill, customerPrintBill: undefined} : bill.customerPrintBill || bill);
   const previewRefs = useRef(new Map<string, HTMLDivElement>());
-  const activeTemplates = state.templates.filter((candidate) => candidate.status !== 'Archived' && (!isNonGstTemplate(candidate) || readyBills.every(bill => isNonGstInvoice(bill.lines))));
+  const activeTemplates = state.templates.filter((candidate) => candidate.status !== 'Archived' && readyBills.every(bill => invoiceTemplateAllowedForSelection(candidate, bill.kind, bill.lines)));
   const [templateId, setTemplateId] = useState(initialLayout);
   const selectedTemplate = activeTemplates.find(candidate => candidate.id === templateId);
   const savedTemplate = (bill: Bill) => bill.templateSnapshot ||
@@ -392,7 +394,7 @@ export function PrintDialog({bills, onClose, initialLayout = ''}: {bills: Bill[]
   const templateFor = (bill: Bill) => {
     // Preserve a Non-GST document's saved layout when a mixed batch is exported.
     const saved = savedTemplate(bill);
-    if (isNonGstInvoice(bill.lines) && isNonGstTemplate(saved)) return saved;
+    if (isNonGstInvoice(bill.lines) && (bill.kind === 'Service' || isNonGstTemplate(saved))) return saved;
     return selectedTemplate || saved;
   };
   const template = printableBills.length ? templateFor(printableBills[0]) : undefined;

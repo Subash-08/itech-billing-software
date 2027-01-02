@@ -103,7 +103,7 @@ export function JobForm({
   const router = useRouter();
 
   const [customerId, setCustomerId] = useState(existing?.customerId || '');
-  const [deviceType, setDeviceType] = useState(existing?.device?.type || 'Laptop');
+  const [deviceType, setDeviceType] = useState(existing?.device?.type || existing?.deviceType || 'Laptop');
   const [brand, setBrand] = useState(existing?.device?.brand || existing?.brand || '');
   const [model, setModel] = useState(
     existing?.device?.model || existing?.model || (typeof existing?.device === 'string' ? existing.device : '')
@@ -133,15 +133,17 @@ export function JobForm({
   const [intakeKey] = useState(() => uid('INTAKE'));
 
   const accessories = [...selectedAccessories, accessoryNotes.trim()].filter(Boolean).join(', ');
+  const finished = Boolean(existing && ['Delivered', 'Cancelled', 'Unrepaired'].includes(normalizeStatus(existing.status)));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (finished) {notify('This service job is finished and cannot be edited.'); return;}
     if (uploading) { notify('Wait for photo uploads to finish.'); return; }
     if (!customerId) {
       notify('Select a customer.');
       return;
     }
-    if (!existing && (!brand.trim() || !model.trim())) {
+    if (!brand.trim() || !model.trim()) {
       notify('Enter device brand and model.');
       return;
     }
@@ -149,6 +151,8 @@ export function JobForm({
       notify('Describe the reported problem.');
       return;
     }
+    const estimatedCostPaise = Math.round(Number(estimate || '0') * 100);
+    if (!Number.isSafeInteger(estimatedCostPaise) || estimatedCostPaise < 0) {notify('Enter a valid non-negative estimate.'); return;}
 
     if (!isLive) {
       if (existing) {
@@ -156,7 +160,7 @@ export function JobForm({
           x.id === (existing._id || existing.id)
             ? {
                 ...x,
-                brand: brand.trim(), model, device: `${brand} ${model}`.trim(),
+                brand: brand.trim(), model: model.trim(), serial: serial.trim(), deviceType, condition: condition.trim(), device: `${brand} ${model}`.trim(),
                 status,
                 problem,
                 reportedProblem: problem,
@@ -173,7 +177,7 @@ export function JobForm({
         const newJob: any = {
           id: newJobId,
           customerId,
-          date: businessDate(),brand: brand.trim(), model: model.trim(), device: `${brand} ${model}`.trim(),
+          date: businessDate(),brand: brand.trim(), model: model.trim(), deviceType, device: `${brand} ${model}`.trim(),
           serial: serial.trim(),
           problem: problem.trim(),
           reportedProblem: problem.trim(),
@@ -208,6 +212,12 @@ export function JobForm({
             diagnosticNotes: notes,
             notes,
             accessories,
+            deviceType,
+            model: model.trim(),
+            serialNumber: serial.trim(),
+            conditionNotes: condition.trim(),
+            reportedProblem: problem.trim(),
+            estimatedCostPaise,
             ...(brand.trim() ? {brand: brand.trim()} : {}),
             expectedVersion: existing.version ?? 1,
             photos: photoIds,
@@ -234,7 +244,7 @@ export function JobForm({
               photos: photoIds,
             },
             reportedProblem: problem.trim(),
-            initialEstimatePaise: Math.round(parseFloat(estimate || '0') * 100),
+            initialEstimatePaise: estimatedCostPaise,
             idempotencyKey,
           }),
         });
@@ -259,6 +269,7 @@ export function JobForm({
   return (
     <Modal title={existing ? 'Update Service Job' : 'New Service Intake'} onClose={onClose} wide>
       <form onSubmit={handleSubmit}>
+        {existing && <p className="body-pad">Edit device details and the current estimate before the job is finished. Changes are saved in its history. {existing.invoiceId ? 'An issued invoice keeps its original details and amount; use Correct invoice to change the bill.' : 'The estimate does not record a payment.'}</p>}
         <input type="hidden" data-unsaved-value name="service-photos" value={JSON.stringify(photoIds)} readOnly />
         <div className="form-body">
           <div className="form-grid">
@@ -288,7 +299,7 @@ export function JobForm({
 
             <Field label={existing ? 'Brand' : 'Brand *'}>
               <input
-                required={!existing} maxLength={50}
+                required maxLength={50}
                 value={brand}
                 onChange={e => setBrand(e.target.value)}
                 placeholder="e.g. Dell, HP, Lenovo"
@@ -297,7 +308,7 @@ export function JobForm({
 
             <Field label="Model *">
               <input
-                required
+                required maxLength={50}
                 value={model}
                 onChange={e => setModel(e.target.value)}
                 placeholder="e.g. Latitude 3420, Inspiron 15"
@@ -318,12 +329,11 @@ export function JobForm({
               <small>Write this number on the physical service label. Keep the manufacturer serial in the field above.</small>
             </div>
 
-            <Field label="Initial Estimate (₹)">
+            <Field label={existing ? 'Current Estimate (₹)' : 'Initial Estimate (₹)'}>
               <input
                 type="number"
                 min="0"
                 step="0.01"
-                disabled={Boolean(existing)}
                 value={estimate}
                 onChange={e => setEstimate(e.target.value)}
               />
@@ -430,7 +440,7 @@ export function JobForm({
           <Btn secondary onClick={onClose} disabled={isSubmitting}>
             Cancel
           </Btn>
-          <Btn type="submit" disabled={isSubmitting}>
+          <Btn type="submit" disabled={isSubmitting || finished}>
             {isSubmitting ? 'Saving…' : existing ? 'Update Service Job' : 'Create Service Job'}
           </Btn>
         </div>
@@ -947,9 +957,9 @@ export default function Services({id}: {id?: string}) {
               >
                 Preview WhatsApp
               </Link>
-              <Btn onClick={() => setEdit(true)}>
+              {!['Delivered', 'Cancelled', 'Unrepaired'].includes(normalizeStatus(j.status)) && <Btn onClick={() => setEdit(true)}>
                 <Pencil size={16} /> Update Job
-              </Btn>
+              </Btn>}
             </>
           ) : (
             <Link href="/services/new" className="btn">

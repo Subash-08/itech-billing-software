@@ -134,6 +134,8 @@ export async function updateEnquiry(
   if (input.status !== undefined) setFields.status = input.status;
 
   if (input.customerId && input.customerId !== enquiry.customerId) {
+    const linked = await col(db, 'quotations').findOne({tenantId, sourceEnquiryId: id}, {projection: {_id: 1}});
+    if (linked || enquiry.invoiceId) throw new AppError(409, 'This enquiry has linked business records. Create a separate enquiry for another customer.');
     const customer = await col(db, 'customers').findOne({_id: input.customerId, tenantId});
     if (!customer) throw new AppError(404, 'Customer not found.');
     setFields.customerId = input.customerId;
@@ -144,14 +146,15 @@ export async function updateEnquiry(
     };
   }
 
-  await col(db, 'enquiries').updateOne(
-    {_id: id, tenantId},
+  const result = await col(db, 'enquiries').updateOne(
+    {_id: id, tenantId, version: enquiry.version},
     {
       $set: setFields,
       $inc: {version: 1},
     }
   );
 
+  if (result.matchedCount !== 1) throw new AppError(409, 'Enquiry changed. Refresh and try again.');
   const updated = await col(db, 'enquiries').findOne({_id: id, tenantId});
 
   await recordAudit(db, {

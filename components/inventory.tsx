@@ -729,7 +729,7 @@ export default function Inventory({id}: {id?: string}) {
                 </Card>
               </div>
               <div className="stack">
-                <Card title="Product details">
+                <Card title="Product details" sub="Purchase reference is the catalogue default. Actual prices may differ by stock lot.">
                   <dl className="detail-list">
                     {Object.entries({
                       Category: p.category,
@@ -737,7 +737,9 @@ export default function Inventory({id}: {id?: string}) {
                       Condition: p.condition,
                       'Inventory tracking': p.isSerialTracked ? 'Serial tracked' : 'Quantity tracked',
                       HSN: p.hsn,
-                      'Selling price': money(p.price),
+                      'Selling price incl. GST': money(p.price),
+                      'Purchase reference incl. GST': money(p.cost),
+                      'Purchase reference before GST': money(lineTotal({qty: 1, rate: p.cost, tax: p.tax, discount: 0}, true).base),
                       GST: p.tax + '%',
                       Warranty: p.warranty + ' months',
                       'Reorder level': p.low,
@@ -755,7 +757,7 @@ export default function Inventory({id}: {id?: string}) {
           )}
 
           {detailTab === 'Stock lots' && (
-            <Card title="Stock lots & condition isolation">
+            <Card title="Stock lots & condition isolation" sub="Purchase prices use the supplier bill when available. Opening-stock estimates are labelled. Stock valuation and profit costs are unchanged.">
               {lotError ? (
                 <div className="body-pad stack">
                   <p className="error">{lotError}</p>
@@ -771,7 +773,7 @@ export default function Inventory({id}: {id?: string}) {
                           <th>Sellable</th>
                           <th>Defective</th>
                           <th>On Hand</th><th>Removed / written off</th>
-                          <th>Unit Cost</th>
+                          <th>Stock cost / unit</th><th>Purchase price / unit</th>
                           <th>Actions</th>
                         </tr>
                       </thead>
@@ -781,13 +783,21 @@ export default function Inventory({id}: {id?: string}) {
                             <td>
                               <strong>{lot.lotNumber || lot._id}</strong>
                               <small>{lot.sourceReference || '—'}</small>
+                              {lot.receivedDate && <small>Received {dateLabel(lot.receivedDate)}</small>}
+                              <small>{lot.settlementStatus || lot.lotType || ''}</small>
                             </td>
                             <td className="positive">{lot.quantitySellable ?? lot.quantityRemaining ?? 0}</td>
                             <td style={{color: (lot.quantityDefective || 0) > 0 ? 'var(--error, #e53935)' : undefined}}>
                               {lot.quantityDefective || 0}
                             </td>
                             <td>{(lot.quantitySellable ?? lot.quantityRemaining ?? 0) + (lot.quantityReserved || 0) + (lot.quantityDefective || 0)}</td><td>{lot.quantityRemoved ?? 0}</td>
-                            <td>{money((lot.costPaise || 0) / 100)}</td>
+                            <td>{money((lot.costPaise || 0) / 100)}<small>{lot.costBasis === 'IncludingGST' ? 'Includes non-recoverable GST' : lot.costBasis === 'ExcludingRecoverableGST' ? 'Before recoverable GST' : 'Recorded stock cost'}</small></td>
+                            <td className="wrap-cell">{lot.purchasePricing ? <>
+                              <strong>{money(lot.purchasePricing.includingGstPaise / 100)} incl. GST{lot.purchasePricing.estimated ? ' (estimate)' : ''}</strong>
+                              {lot.purchasePricing.beforeGstPaise != null && <small>Before GST {money(lot.purchasePricing.beforeGstPaise / 100)}</small>}
+                              {lot.purchasePricing.taxBasisPoints != null && <small>GST {lot.purchasePricing.taxBasisPoints / 100}%</small>}
+                              <small>{lot.purchasePricing.source}</small>
+                            </> : <span>Original purchase price unavailable</span>}</td>
                             <td>
                               <div style={{display: 'flex', gap: '0.5rem'}}>
                                 {(lot.quantitySellable ?? lot.quantityRemaining ?? 0) > 0 && (

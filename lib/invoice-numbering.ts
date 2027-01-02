@@ -20,8 +20,28 @@ export function isNonGstInvoice(lines: readonly {taxTreatment?: string}[]): bool
 }
 
 export function invoiceSeriesFor(kind: string, lines: readonly {taxTreatment?: string}[]) {
-  const type = isNonGstInvoice(lines) ? 'NonGstInvoice' : kind === 'Service' ? 'ServiceInvoice' : 'Invoice';
+  const type = kind === 'Service'
+    ? isNonGstInvoice(lines) ? 'ServiceInvoice' : 'Invoice'
+    : isNonGstInvoice(lines) ? 'NonGstInvoice' : 'Invoice';
   return invoiceSeries.find(series => series.type === type)!;
 }
 
-export type OpeningInvoiceNumbering = {year: string; next: Record<InvoiceSeries, number>};
+export function normalizeInvoicePrefix(prefix: string): string {
+  const value = prefix.trim().toUpperCase();
+  if (!/^[A-Z0-9](?:[A-Z0-9/-]*[A-Z0-9])?$/.test(value)) throw new Error('Use letters, numbers, / or - in the prefix, starting and ending with a letter or number.');
+  if (value.length > 11) throw new Error('Keep the prefix within 11 characters so the invoice number fits within 16 characters.');
+  return value;
+}
+
+export function defaultInvoicePrefix(prefix: string, year: string): string {
+  return formatIssuedInvoiceNumber(prefix, year, 1).slice(0, -5);
+}
+
+export function formatConfiguredInvoiceNumber(prefix: string, sequence: number): string {
+  if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Enter a positive whole invoice sequence number.');
+  const number = `${normalizeInvoicePrefix(prefix)}-${String(sequence).padStart(4, '0')}`;
+  if (number.length > 16) throw new Error('Invoice numbering limit reached for this prefix. Choose a shorter or new prefix before issuing.');
+  return number;
+}
+
+export type OpeningInvoiceNumbering = {year: string; next: Record<InvoiceSeries, number>; prefixes?: Record<InvoiceSeries, string>; versions?: Record<InvoiceSeries, number>};

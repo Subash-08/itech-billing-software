@@ -68,13 +68,13 @@ test('switching tax type preserves entered inclusive and exclusive rates and mak
 test('number preview picks all three real series, including empty selection and per-item overrides', () => {
   const gst = [item()], nonGst = [item({taxTreatment: 'NonGST', tax: 0})], mixed = [...gst, ...nonGst];
   for (const [kind, lines, mode, prefix] of [
-    ['Sale', gst, 'GST', 'INV'], ['Service', gst, 'GST', 'SRV'],
-    ['Sale', nonGst, 'NonGST', 'NG'], ['Service', nonGst, 'NonGST', 'NG'],
-    ['Sale', mixed, 'Mixed', 'INV'], ['Service', mixed, 'Mixed', 'SRV'],
-    ['Sale', [], 'GST', 'INV'], ['Service', [], 'GST', 'SRV'],
-    ['Sale', [], 'NonGST', 'NG'], ['Service', [], 'NonGST', 'NG'],
-    ['Sale', nonGst, 'Mixed', 'NG'], ['Service', gst, 'Mixed', 'SRV'],
-    ['Sale', [item({tax: 0})], 'GST', 'INV'], ['Service', [item({taxTreatment: 'Exempt', tax: 0})], 'GST', 'SRV'],
+    ['Sale', gst, 'GST', 'INV'], ['Service', gst, 'GST', 'INV'],
+    ['Sale', nonGst, 'NonGST', 'NG'], ['Service', nonGst, 'NonGST', 'SRV'],
+    ['Sale', mixed, 'Mixed', 'INV'], ['Service', mixed, 'Mixed', 'INV'],
+    ['Sale', [], 'GST', 'INV'], ['Service', [], 'GST', 'INV'],
+    ['Sale', [], 'NonGST', 'NG'], ['Service', [], 'NonGST', 'SRV'],
+    ['Sale', nonGst, 'Mixed', 'NG'], ['Service', gst, 'Mixed', 'INV'],
+    ['Sale', [item({tax: 0})], 'GST', 'INV'], ['Service', [item({taxTreatment: 'Exempt', tax: 0})], 'GST', 'INV'],
   ]) assert.equal(composerInvoiceSeries(kind, lines, mode).prefix, prefix);
 });
 
